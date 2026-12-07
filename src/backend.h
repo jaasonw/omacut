@@ -71,6 +71,7 @@ public:
     Q_INVOKABLE void saveFrame(double t);
     // Resolve the adjacent displayed frame without blocking the UI.
     Q_INVOKABLE void stepFrame(double t, int direction);
+    Q_INVOKABLE void stepKeyframe(double t, int direction);
 
     void exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpeg::ExportOptions &options);
     // Write the clips to dst. A non-zero scaleHeight downscales the shorter
@@ -91,6 +92,7 @@ signals:
     void aboutToOverwrite();
     void frameStepped(double from, double to);
     void frameStepFailed(const QString &message);
+    void keyframeStepped(double from, double to);
     void frameSaved(const QString &path);
     void frameFailed(const QString &message);
     void loadError(const QString &message);
@@ -118,6 +120,7 @@ private:
         QUrl url;
         int thumbKey = 0;
         QList<double> frameTimes;
+        QList<double> keyframes;
     };
     // Whether url is an absolute local file ffprobe can safely be handed,
     // putting its path in path; if not, says why with a loadError.
@@ -135,6 +138,7 @@ private:
     // time, in queue order, on a worker thread.
     void enqueueVideo(const PendingVideo &pending);
     void startNextProbe();
+    void loadKeyframesAsync(int source);
     // Applies a finished probe on the UI thread, then starts the next one.
     void applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &info);
     // One step of saving a frame: runs program, then done with its output.

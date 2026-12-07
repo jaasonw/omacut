@@ -267,6 +267,40 @@ Item {
                 y: root.frameW; height: root.height - 2 * root.frameW
                 clip: true
                 Film { anchors.fill: parent; film: root.filmOf(runItem.run.source, runItem.run.origin, 0, runItem.run.end - runItem.run.origin); offsetX: runItem.x }
+                Canvas {
+                    id: keyframeTicks
+                    anchors.fill: parent
+                    readonly property var keys: {
+                        var v = backend.videos[runItem.run.source]
+                        return v && v.keyframes ? v.keyframes : []
+                    }
+                    visible: keys.length > 0
+                    readonly property real spanStart: root.windowStart
+                    readonly property real spanEnd: root.windowEnd
+                    readonly property real scale: root.pxPerSec
+                    onKeysChanged: requestPaint()
+                    onSpanStartChanged: requestPaint()
+                    onSpanEndChanged: requestPaint()
+                    onScaleChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        if (!keys.length || width <= 0)
+                            return
+                        ctx.fillStyle = "rgba(255, 255, 255, 0.72)"
+                        var originX = root.xForTime(runItem.run.origin) - runItem.x
+                        var lastX = -10
+                        for (var i = 0; i < keys.length; ++i) {
+                            var px = Math.round(originX + keys[i] * root.pxPerSec)
+                            if (px < 0) continue
+                            if (px > width) break
+                            if (px - lastX < 4) continue
+                            ctx.fillRect(px, 0, 1, 6)
+                            lastX = px
+                        }
+                    }
+                }
             }
         }
         Repeater {

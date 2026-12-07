@@ -94,6 +94,23 @@ double resolveStepTarget(const QList<double> &times, const edit::Clip &clip,
         return *(end - 1);
     return end - first >= 2 ? *(end - 2) : clip.in;
 }
+
+double resolveKeyframeTarget(const QList<double> &keys, const edit::Clip &clip,
+                             double sourceTime, bool atClipEnd, int direction) {
+    if (direction > 0) {
+        const auto it = std::upper_bound(keys.cbegin(), keys.cend(), sourceTime + kFrameTolerance);
+        return it != keys.cend() && *it < clip.out ? *it : clip.out;
+    }
+    const auto end = sourceTime + kFrameTolerance < clip.out
+        ? std::upper_bound(keys.cbegin(), keys.cend(), sourceTime + kFrameTolerance)
+        : std::lower_bound(keys.cbegin(), keys.cend(), clip.out);
+    const auto first = std::lower_bound(keys.cbegin(), end, clip.in);
+    if (first == end)
+        return clip.in;
+    if (atClipEnd || sourceTime - *(end - 1) > kFrameTolerance)
+        return *(end - 1);
+    return end - first >= 2 ? *(end - 2) : clip.in;
+}
 }
 
 Backend::Backend(ThumbProvider *provider, QObject *parent)
@@ -175,9 +192,15 @@ bool Backend::isVideoPath(const QString &path) const {
 
 QVariantList Backend::videoList() const {
     QVariantList result;
-    for (const Video &video : m_videos)
+    for (const Video &video : m_videos) {
+        QVariantList keys;
+        keys.reserve(video.keyframes.size());
+        for (const double k : video.keyframes)
+            keys.append(k);
         result.append(QVariantMap{{QStringLiteral("url"), video.url},
-                                  {QStringLiteral("thumbKey"), video.thumbKey}});
+                                  {QStringLiteral("thumbKey"), video.thumbKey},
+                                  {QStringLiteral("keyframes"), keys}});
+    }
     return result;
 }
 
@@ -241,6 +264,7 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
             m_timeline.reset(video.info.duration);
             emit videosChanged();
             emit infoChanged();
+            loadKeyframesAsync(0);
         } else {
             // A chained batch add lands after the clip the previous batch
             // member landed on, so retarget the rest of the batch at it.
@@ -248,6 +272,7 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
             m_videos.append(video);
             emit videosChanged();
             m_timeline.addSource(video.info.duration, pending.addAt);
+            loadKeyframesAsync(m_videos.size() - 1);
             if (pending.chain) {
                 const double start = m_timeline.clipStart(inserted);
                 for (PendingVideo &queued : m_probeQueue) {
@@ -443,6 +468,69 @@ void Backend::exportWithOptions(const QVariantMap &options) {
         }
     }
     m_filePicker->exportVideo(suggestedExportUrl(parsed.format), {});
+}
+
+void Backend::loadKeyframesAsync(int source) {
+    if (source < 0 || source >= m_videos.size())
+        return;
+    const QPointer<Backend> guard(this);
+    const QString path = m_videos[source].info.path;
+    const double start = m_videos[source].info.start;
+    const int thumbKey = m_videos[source].thumbKey;
+    QThreadPool::globalInstance()->start([guard, source, path, start, thumbKey] {
+        const auto keys = ffmpeg::keyframes(path, start);
+        if (keys.isEmpty())
+            return;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [guard, source, thumbKey, keys] {
+            if (!guard || guard->m_videos.value(source).thumbKey != thumbKey)
+                return;
+            if (!guard->m_videos[source].keyframes.isEmpty())
+                return;
+            guard->m_videos[source].keyframes = keys;
+            emit guard->videosChanged();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::stepKeyframe(double t, int direction) {
+    if (busy() || m_timeline.duration() <= 0 || !direction)
+        return;
+    t = qBound(0.0, t, m_timeline.duration());
+    const edit::Clips clips = m_timeline.clips();
+    int index = m_timeline.clipAt(t);
+    if (direction < 0 && index > 0 && t - m_timeline.clipStart(index) <= kFrameTolerance)
+        --index;
+    const edit::Clip clip = clips.at(index);
+    const double clipStart = m_timeline.clipStart(index);
+    const bool atClipEnd = t >= m_timeline.clipStart(index + 1);
+    const Video &video = m_videos.at(clip.source);
+    if (!video.keyframes.isEmpty()) {
+        const double sourceTime = atClipEnd ? clip.out : clip.in + t - clipStart;
+        const double target = resolveKeyframeTarget(video.keyframes, clip, sourceTime, atClipEnd, direction);
+        emit keyframeStepped(t, clipStart + target - clip.in);
+        return;
+    }
+
+    const QPointer<Backend> guard(this);
+    const int source = clip.source;
+    const QString path = video.info.path;
+    const double start = video.info.start;
+    const int thumbKey = video.thumbKey;
+    QThreadPool::globalInstance()->start([guard, source, path, start, thumbKey, clips, t, direction] {
+        const auto keys = ffmpeg::keyframes(path, start);
+        QMetaObject::invokeMethod(QCoreApplication::instance(),
+            [guard, source, thumbKey, clips, t, direction, keys] {
+                if (!guard || guard->m_videos.value(source).thumbKey != thumbKey)
+                    return;
+                if (!keys.isEmpty() && guard->m_videos[source].keyframes.isEmpty()) {
+                    guard->m_videos[source].keyframes = keys;
+                    emit guard->videosChanged();
+                }
+                if (guard->m_timeline.clips() != clips || keys.isEmpty())
+                    return;
+                guard->stepKeyframe(t, direction);
+            }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::stepFrame(double t, int direction) {

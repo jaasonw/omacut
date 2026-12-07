@@ -288,6 +288,39 @@ QList<double> frameTimes(const QString &path, double start) {
     return times;
 }
 
+QList<double> keyframes(const QString &path, double start) {
+    const QString ffprobe = toolPath("ffprobe");
+    if (ffprobe.isEmpty())
+        return {};
+    QProcess proc;
+    proc.start(ffprobe, {"-v", "error", "-select_streams", "V:0",
+               "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path});
+    if (!proc.waitForFinished(kProbeTimeoutMs)) {
+        proc.kill();
+        proc.waitForFinished(1000);
+        return {};
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0)
+        return {};
+    const QByteArray out = proc.readAllStandardOutput();
+    QList<double> times;
+    forEachLine(out, [&](QByteArrayView line) {
+        const qsizetype comma = line.indexOf(',');
+        if (comma < 0)
+            return;
+        const QByteArrayView flags = line.sliced(comma + 1);
+        if (!flags.startsWith('K'))
+            return;
+        bool ok = false;
+        const double time = line.first(comma).toDouble(&ok);
+        if (ok && std::isfinite(time))
+            times.append(qMax(0.0, time - start));
+    });
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+    return times;
+}
+
 QStringList shownFrameArgs(const QString &path, double pts) {
     // Packets only, nothing decoded, so reaching back 30s is cheap. That
     // covers a recording's still last frame, held long past its start. The

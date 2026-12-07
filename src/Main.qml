@@ -300,6 +300,28 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Left"
+        context: Qt.ApplicationShortcut
+        enabled: win.editing
+        onActivated: {
+            player.pause();
+            player.pendingPlay = false;
+            backend.stepKeyframe(editBar.playheadSec, -1);
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Right"
+        context: Qt.ApplicationShortcut
+        enabled: win.editing
+        onActivated: {
+            player.pause();
+            player.pendingPlay = false;
+            backend.stepKeyframe(editBar.playheadSec, 1);
+        }
+    }
+
+    Shortcut {
         sequence: "["
         context: Qt.ApplicationShortcut
         enabled: win.editing
@@ -1334,6 +1356,10 @@ ApplicationWindow {
     Connections {
         target: backend
         function onFrameStepped(from, to) {
+            if (win.editing && !win.playing() && Math.abs(editBar.playheadSec - from) < 0.000001)
+                win.seekTo(to);
+        }
+        function onKeyframeStepped(from, to) {
             if (win.editing && !win.playing() && Math.abs(editBar.playheadSec - from) < 0.000001)
                 win.seekTo(to);
         }

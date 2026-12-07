@@ -201,6 +201,7 @@ public:
     }
     Q_INVOKABLE void saveFrame(double) {}
     Q_INVOKABLE void stepFrame(double t, int direction) { emit frameStepped(t, t + direction * 0.04); }
+    Q_INVOKABLE void stepKeyframe(double t, int direction) { emit keyframeStepped(t, t + direction * 1.0); }
     Q_INVOKABLE bool addVideos(const QVariantList &, double) { return false; }
 
     void announceInfo() {
@@ -236,6 +237,7 @@ signals:
     void aboutToOverwrite();
     void frameStepped(double from, double to);
     void frameStepFailed(const QString &message);
+    void keyframeStepped(double from, double to);
     void frameSaved(const QString &path);
     void frameFailed(const QString &message);
     void loadError(const QString &message);
@@ -380,6 +382,7 @@ private slots:
     void exportBlocksOpeningVideos();
     void exportClipCanReplaceSourceFile();
     void exportWithOverwriteSkipsFilePicker();
+    void keyframeStepJumpsBetweenIFrames();
     void exportOverASourceStartsOverFromTheSavedFile();
     void exportZeroLengthClipFails();
     void exportRefusesRewrittenPathOverExistingFile();
@@ -1432,6 +1435,48 @@ void BackendTests::exportWithOverwriteSkipsFilePicker() {
     waitForProbe(backend);
     QVERIFY2(qAbs(backend.timeline()->duration() - 1.0) < 0.15,
              qPrintable(QString::number(backend.timeline()->duration())));
+}
+
+void BackendTests::keyframeStepJumpsBetweenIFrames() {
+    const QString path = m_dir.filePath(QStringLiteral("keyframes.mp4"));
+    {
+        QProcess proc;
+        proc.start(QStandardPaths::findExecutable(QStringLiteral("ffmpeg")), {
+            QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("testsrc=size=32x32:rate=10:duration=4"),
+            QStringLiteral("-c:v"), QStringLiteral("libx264"),
+            QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+            QStringLiteral("-g"), QStringLiteral("20"),
+            QStringLiteral("-keyint_min"), QStringLiteral("20"),
+            QStringLiteral("-sc_threshold"), QStringLiteral("0"),
+            QStringLiteral("-y"), path,
+        });
+        QVERIFY(proc.waitForFinished(10000));
+        QCOMPARE(proc.exitCode(), 0);
+    }
+
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QSignalSpy stepSpy(&backend, &Backend::keyframeStepped);
+
+    QVERIFY(backend.load(QUrl::fromLocalFile(path)));
+    waitForProbe(backend);
+
+    backend.stepKeyframe(0.5, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(stepSpy.count(), 1, 5000);
+    QVERIFY2(qAbs(stepSpy.last().at(1).toDouble() - 2.0) < 0.05,
+             qPrintable(stepSpy.last().at(1).toString()));
+
+    backend.stepKeyframe(2.5, -1);
+    QTRY_COMPARE_WITH_TIMEOUT(stepSpy.count(), 2, 5000);
+    QVERIFY2(qAbs(stepSpy.last().at(1).toDouble() - 2.0) < 0.05,
+             qPrintable(stepSpy.last().at(1).toString()));
+
+    backend.stepKeyframe(2.0, -1);
+    QTRY_COMPARE_WITH_TIMEOUT(stepSpy.count(), 3, 5000);
+    QVERIFY2(qAbs(stepSpy.last().at(1).toDouble() - 0.0) < 0.05,
+             qPrintable(stepSpy.last().at(1).toString()));
 }
 
 void BackendTests::exportOverASourceStartsOverFromTheSavedFile() {
