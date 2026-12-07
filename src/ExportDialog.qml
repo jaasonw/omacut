@@ -16,10 +16,13 @@ Rectangle {
     property int scaleHeight: 0
     property int crf: 18
     property bool keepAudio: true
+    property int audioTrack: 0
+    property int rotation: 0
     property bool hardwareEncode: false
     property string format: "mp4"
 
     readonly property var heights: info && info.heights ? info.heights : []
+    readonly property var audioTracks: info && info.audioTracks ? info.audioTracks : []
     readonly property int clipCount: info && info.clipCount ? info.clipCount : 1
     readonly property bool singleSource: info && info.singleSource === true
     readonly property bool hasAudio: info && info.hasAudio === true
@@ -62,11 +65,15 @@ Rectangle {
     function loadInfo(exportInfo) {
         info = exportInfo || {};
         overwriteOriginal = false;
+        rotation = 0;
         var last = info.lastOptions || {};
         separateClips = (info.clipCount || 1) > 1 && last.separateClips === true;
         streamCopy = last.streamCopy !== undefined ? last.streamCopy : true;
         crf = last.crf !== undefined ? last.crf : 18;
         keepAudio = last.keepAudio !== undefined ? last.keepAudio : true;
+        var tracks = info.audioTracks || [];
+        var wantedTrack = last.audioTrack !== undefined ? last.audioTrack : 0;
+        audioTrack = wantedTrack < tracks.length ? wantedTrack : 0;
         format = last.format === "mkv" ? "mkv" : "mp4";
         var availableHeights = info.heights || [];
         var wantedHeight = last.scaleHeight !== undefined ? last.scaleHeight : 0;
@@ -82,6 +89,8 @@ Rectangle {
             scaleHeight: dialog.scaleHeight,
             crf: dialog.crf,
             keepAudio: dialog.hasAudio ? dialog.keepAudio : false,
+            audioTrack: dialog.effectiveStreamCopy ? dialog.audioTrack : Math.max(0, dialog.audioTrack),
+            rotation: dialog.rotation,
             hardwareEncode: dialog.hwEncoder !== "" && dialog.hardwareEncode,
             format: dialog.format
         });
@@ -261,19 +270,69 @@ Rectangle {
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
-                Row {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 6
                     OptionPill {
+                        visible: dialog.audioTracks.length <= 1
                         text: dialog.hasAudio ? "Keep" : "No audio"
                         enabled: dialog.hasAudio
                         active: dialog.hasAudio && dialog.keepAudio
-                        onClicked: dialog.keepAudio = true
+                        onClicked: {
+                            dialog.keepAudio = true;
+                            dialog.audioTrack = 0;
+                        }
+                    }
+                    OptionPill {
+                        visible: dialog.audioTracks.length > 1
+                        text: "All"
+                        enabled: dialog.hasAudio && dialog.effectiveStreamCopy
+                        active: dialog.hasAudio && dialog.keepAudio && dialog.effectiveStreamCopy && dialog.audioTrack < 0
+                        onClicked: {
+                            dialog.keepAudio = true;
+                            dialog.audioTrack = -1;
+                        }
+                    }
+                    Repeater {
+                        model: dialog.audioTracks.length > 1 ? dialog.audioTracks : []
+                        OptionPill {
+                            required property var modelData
+                            text: "Track " + (modelData.index + 1)
+                            ToolTip.visible: hovered
+                            ToolTip.text: modelData.label
+                            enabled: dialog.hasAudio
+                            active: dialog.hasAudio && dialog.keepAudio
+                                && (dialog.audioTrack === modelData.index || (!dialog.effectiveStreamCopy && dialog.audioTrack < 0 && modelData.index === 0))
+                            onClicked: {
+                                dialog.keepAudio = true;
+                                dialog.audioTrack = modelData.index;
+                            }
+                        }
                     }
                     OptionPill {
                         text: "Remove"
                         enabled: dialog.hasAudio
                         active: dialog.hasAudio && !dialog.keepAudio
                         onClicked: dialog.keepAudio = false
+                    }
+                }
+
+                Label {
+                    text: "Rotate"
+                    color: "#d6d6da"
+                    font.pixelSize: 13
+                    Layout.alignment: Qt.AlignVCenter
+                }
+                Row {
+                    spacing: 6
+                    Repeater {
+                        model: [0, 90, 180, 270]
+                        OptionPill {
+                            required property int modelData
+                            text: modelData + "°"
+                            active: dialog.rotation === modelData
+                            onClicked: dialog.rotation = modelData
+                        }
                     }
                 }
 

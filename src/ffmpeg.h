@@ -10,6 +10,12 @@
 // Thin wrappers around the ffmpeg/ffprobe command-line tools.
 namespace ffmpeg {
 
+struct AudioTrack {
+    int index = 0;
+    QString codec;
+    QString label;
+};
+
 struct VideoInfo {
     QString path;
     double duration = 0.0;  // seconds
@@ -19,9 +25,11 @@ struct VideoInfo {
     // As displayed: swapped for video rotated a quarter turn.
     int width = 0;
     int height = 0;
+    int rotation = 0;
     bool audio = false;
     QString videoCodec;
     QString audioCodec;
+    QList<AudioTrack> audioTracks;
     bool ok = false;
     QString error;
 };
@@ -66,6 +74,7 @@ struct Segment {
     double start = 0.0;
     double end = 0.0;
     bool audio = false;
+    int audioTracks = 0;
 };
 
 struct ExportOptions {
@@ -73,6 +82,8 @@ struct ExportOptions {
     bool streamCopy = true;
     int crf = 18;
     bool keepAudio = true;
+    int audioTrack = 0;
+    int rotation = 0;
     bool hardwareEncode = false;
     bool separateClips = false;
     QString format = QStringLiteral("mp4");
@@ -82,10 +93,13 @@ QString hardwareEncoder();
 
 bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source,
                    int scaleHeight = 0, const QString &format = QStringLiteral("mp4"),
-                   bool keepAudio = true);
+                   bool keepAudio = true, int audioTrack = 0);
 
 QString concatList(const QList<Segment> &segments);
 
+QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
+                     const ExportOptions &options, const QString &concatListPath = {},
+                     int existingRotation = 0);
 QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
                      const QString &concatListPath = {}, bool keepAudio = true,
                      const QString &format = QStringLiteral("mp4"));

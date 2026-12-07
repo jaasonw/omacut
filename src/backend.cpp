@@ -409,11 +409,18 @@ QVariantMap Backend::exportInfo() const {
     for (const int h : exportHeights(frame.width, frame.height))
         heights.append(h);
 
+    QVariantList audioTracks;
+    for (const ffmpeg::AudioTrack &track : frame.audioTracks) {
+        audioTracks.append(QVariantMap{{QStringLiteral("index"), track.index},
+                                       {QStringLiteral("label"), track.label}});
+    }
+
     QVariantMap last;
     last.insert(QStringLiteral("streamCopy"), m_lastExportOptions.streamCopy);
     last.insert(QStringLiteral("scaleHeight"), m_lastExportOptions.scaleHeight);
     last.insert(QStringLiteral("crf"), m_lastExportOptions.crf);
     last.insert(QStringLiteral("keepAudio"), m_lastExportOptions.keepAudio);
+    last.insert(QStringLiteral("audioTrack"), m_lastExportOptions.audioTrack);
     last.insert(QStringLiteral("hardwareEncode"), m_lastExportOptions.hardwareEncode);
     last.insert(QStringLiteral("separateClips"), m_lastExportOptions.separateClips);
     last.insert(QStringLiteral("format"), m_lastExportOptions.format);
@@ -427,12 +434,13 @@ QVariantMap Backend::exportInfo() const {
     info.insert(QStringLiteral("clipCount"), m_timeline.clips().size());
     info.insert(QStringLiteral("singleSource"), singleSource);
     info.insert(QStringLiteral("canCopyMp4"),
-                ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mp4"), true));
+                ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mp4"), true, -1));
     info.insert(QStringLiteral("canCopyMp4Muted"),
                 ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mp4"), false));
     info.insert(QStringLiteral("canCopyMkv"),
                 ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mkv"), true));
     info.insert(QStringLiteral("hasAudio"), hasAudio);
+    info.insert(QStringLiteral("audioTracks"), audioTracks);
     info.insert(QStringLiteral("hardwareEncoder"), ffmpeg::hardwareEncoder());
     info.insert(QStringLiteral("sourceFormat"), sourceFormat);
     info.insert(QStringLiteral("lastOptions"), last);
@@ -458,6 +466,9 @@ void Backend::exportWithOptions(const QVariantMap &options) {
     parsed.scaleHeight = qMax(0, options.value(QStringLiteral("scaleHeight"), 0).toInt());
     parsed.crf = qBound(0, options.value(QStringLiteral("crf"), 18).toInt(), 51);
     parsed.keepAudio = options.value(QStringLiteral("keepAudio"), true).toBool();
+    parsed.audioTrack = options.value(QStringLiteral("audioTrack"), 0).toInt();
+    const int rawRot = ((options.value(QStringLiteral("rotation"), 0).toInt() % 360) + 360) % 360;
+    parsed.rotation = (rawRot == 90 || rawRot == 180 || rawRot == 270) ? rawRot : 0;
     parsed.hardwareEncode = options.value(QStringLiteral("hardwareEncode"), false).toBool();
     parsed.separateClips = options.value(QStringLiteral("separateClips"), false).toBool();
     const QString fmt = options.value(QStringLiteral("format"), QStringLiteral("mp4")).toString();
@@ -759,7 +770,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpe
         if (frameSource < 0)
             frameSource = clip.source;
         const ffmpeg::VideoInfo &info = m_videos[clip.source].info;
-        segments.append({info.path, clip.in, clip.out, info.audio});
+        segments.append({info.path, clip.in, clip.out, info.audio, static_cast<int>(info.audioTracks.size())});
         clipLen += clip.length();
     }
     if (segments.isEmpty() || clipLen <= 0.0) {
@@ -802,7 +813,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpe
         job.primaryArgs = cpuArgs;
         if (normalized.streamCopy
             && ffmpeg::canStreamCopy(jobSegments, frame, normalized.scaleHeight,
-                                     normalized.format, normalized.keepAudio)) {
+                                     normalized.format, normalized.keepAudio, normalized.audioTrack)) {
             QString concatPath;
             bool concatReady = true;
             if (jobSegments.size() > 1) {
@@ -817,8 +828,8 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpe
                 }
             }
             if (concatReady) {
-                job.primaryArgs = ffmpeg::copyArgs(jobSegments, job.tmpPath, concatPath,
-                                                   normalized.keepAudio, normalized.format);
+                job.primaryArgs = ffmpeg::copyArgs(jobSegments, job.tmpPath, normalized,
+                                                   concatPath, frame.rotation);
                 job.fallbackArgs = cpuArgs;
             }
         } else if (normalized.hardwareEncode) {
@@ -858,7 +869,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpe
             const QString clipOut = validClips.size() == 1
                 ? outPath
                 : QStringLiteral("%1_%2.%3").arg(stem).arg(i + 1).arg(normalized.format);
-            m_exportQueue.append(buildJob({{info.path, clip.in, clip.out, info.audio}},
+            m_exportQueue.append(buildJob({{info.path, clip.in, clip.out, info.audio, static_cast<int>(info.audioTracks.size())}},
                                           info, clipOut, clip.length()));
         }
     } else {

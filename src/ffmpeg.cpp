@@ -151,8 +151,21 @@ VideoInfo probe(const QString &path) {
             stream = candidate;
             info.videoCodec = candidate.value("codec_name").toString();
         } else if (type == "audio") {
+            const QString codec = candidate.value("codec_name").toString();
+            const QJsonObject tags = candidate.value("tags").toObject();
+            const QString title = tags.value("title").toString().trimmed();
+            const QString lang = tags.value("language").toString().trimmed();
+            const int idx = info.audioTracks.size();
+            QString label = QStringLiteral("Track %1").arg(idx + 1);
+            if (!title.isEmpty())
+                label += QStringLiteral(" · ") + title;
+            else if (!lang.isEmpty() && lang != QLatin1String("und"))
+                label += QStringLiteral(" · ") + lang;
+            if (!codec.isEmpty())
+                label += QStringLiteral(" (%1)").arg(codec);
+            info.audioTracks.append({idx, codec, label});
             if (!info.audio)
-                info.audioCodec = candidate.value("codec_name").toString();
+                info.audioCodec = codec;
             info.audio = true;
         }
     }
@@ -165,11 +178,12 @@ VideoInfo probe(const QString &path) {
     info.height = stream.value("height").toInt();
     // Phones record sideways and say how to turn it upright, in a display
     // matrix or the older rotate tag.
-    int rotation = stream.value("tags").toObject().value("rotate").toString().toInt();
+    int rotation = -stream.value("tags").toObject().value("rotate").toString().toInt();
     for (const QJsonValue &sideData : stream.value("side_data_list").toArray()) {
         if (sideData.toObject().contains("rotation"))
             rotation = sideData.toObject().value("rotation").toInt();
     }
+    info.rotation = rotation;
     // Sized as displayed: widened for non-square pixels, like PAL's 16:15.
     const QStringList sar = stream.value("sample_aspect_ratio").toString().split(':');
     if (sar.size() == 2 && sar[0].toInt() > 0 && sar[1].toInt() > 0)
@@ -485,7 +499,7 @@ QString hardwareEncoder() {
 }
 
 bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source,
-                   int scaleHeight, const QString &format, bool keepAudio) {
+                   int scaleHeight, const QString &format, bool keepAudio, int audioTrack) {
     if (scaleHeight != 0 || segments.isEmpty())
         return false;
     for (const Segment &segment : segments) {
@@ -508,9 +522,22 @@ bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source,
     };
     if (!in(source.videoCodec, {"h264", "hevc", "av1", "mpeg4"}))
         return false;
-    if (keepAudio && source.audio
-        && !in(source.audioCodec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"}))
-        return false;
+    if (keepAudio && source.audio) {
+        if (!source.audioTracks.isEmpty()) {
+            if (audioTrack < 0) {
+                for (const AudioTrack &track : source.audioTracks) {
+                    if (!in(track.codec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"}))
+                        return false;
+                }
+            } else {
+                const int idx = audioTrack < source.audioTracks.size() ? audioTrack : 0;
+                if (!in(source.audioTracks[idx].codec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"}))
+                    return false;
+            }
+        } else if (!in(source.audioCodec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"})) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -529,9 +556,17 @@ QString concatList(const QList<Segment> &segments) {
 }
 
 QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
-                     const QString &concatListPath, bool keepAudio, const QString &format) {
+                     const ExportOptions &options, const QString &concatListPath,
+                     int existingRotation) {
     QStringList args = {"-y", "-loglevel", "error", "-progress", "pipe:1"};
-    const bool audio = keepAudio && !segments.isEmpty() && segments.first().audio;
+    const bool audio = options.keepAudio && !segments.isEmpty() && segments.first().audio;
+    const int rot = ((options.rotation % 360) + 360) % 360;
+    if (rot != 0) {
+        int ccw = ((existingRotation - rot) % 360 + 360) % 360;
+        if (ccw > 180)
+            ccw -= 360;
+        args << "-display_rotation" << QString::number(ccw);
+    }
     if (segments.size() == 1) {
         const Segment &segment = segments.first();
         const QString length = QString::number(qMax(segment.end - segment.start, 0.0), 'f', 3);
@@ -542,15 +577,27 @@ QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
         args << "-f" << "concat" << "-safe" << "0" << "-i" << concatListPath;
     }
     args << "-map" << "0:V:0";
-    if (audio)
-        args << "-map" << "0:a:0";
-    else
+    if (audio) {
+        if (options.audioTrack < 0)
+            args << "-map" << "0:a";
+        else
+            args << "-map" << QStringLiteral("0:a:%1").arg(options.audioTrack);
+    } else {
         args << "-an";
+    }
     args << "-c" << "copy";
-    if (format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) != 0)
+    if (options.format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) != 0)
         args << "-movflags" << "+faststart";
     args << dst;
     return args;
+}
+
+QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
+                     const QString &concatListPath, bool keepAudio, const QString &format) {
+    ExportOptions options;
+    options.keepAudio = keepAudio;
+    options.format = format;
+    return copyArgs(segments, dst, options, concatListPath);
 }
 
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
@@ -575,11 +622,13 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
     QString inputs;
     for (int i = 0; i < segments.size(); ++i) {
         const Segment &segment = segments[i];
+        const int aTrack = (options.audioTrack > 0 && options.audioTrack < segment.audioTracks)
+            ? options.audioTrack : 0;
         const QString length = QString::number(qMax(segment.end - segment.start, 0.0), 'f', 3);
         args << "-ss" << QString::number(segment.start, 'f', 3) << "-t" << length
              << "-i" << segment.path;
         if (!mixed) {
-            inputs += QString("[%1:V:0]").arg(i) + (audio ? QString("[%1:a:0]").arg(i) : QString());
+            inputs += QString("[%1:V:0]").arg(i) + (audio ? QString("[%1:a:%2]").arg(i).arg(aTrack) : QString());
             continue;
         }
         // Concat needs one frame size and one audio format throughout. Pixels
@@ -591,7 +640,8 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
                      .arg(i).arg(width / 2 * 2).arg(height / 2 * 2);
         if (audio) {
             if (segment.audio)
-                graph += QString("[%1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%1];").arg(i);
+                graph += QString("[%1:a:%2]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%1];")
+                             .arg(i).arg(aTrack);
             else
                 graph += QString("anullsrc=r=48000:cl=stereo,atrim=duration=%2,aformat=sample_fmts=fltp[a%1];")
                              .arg(i).arg(length);
@@ -599,17 +649,25 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
         inputs += QString("[v%1]").arg(i) + (audio ? QString("[a%1]").arg(i) : QString());
     }
     graph += inputs + QString("concat=n=%1:v=1:a=%2").arg(segments.size()).arg(audio ? 1 : 0);
+    const int rot = ((options.rotation % 360) + 360) % 360;
+    const QString rotateFilter = rot == 90 ? QStringLiteral(",transpose=1")
+                               : rot == 180 ? QStringLiteral(",transpose=1,transpose=1")
+                               : rot == 270 ? QStringLiteral(",transpose=2")
+                               : QString();
     // Cap the shorter side, judged on the decoded (rotation-applied) frame, so
     // portrait and landscape both keep their aspect ratio. -2 keeps the other
     // side divisible by two, which libx264 requires.
     if (scaleHeight > 0)
-        graph += QString("[joined]%1;[joined]scale='if(gt(iw,ih),-2,%2)':'if(gt(iw,ih),%2,-2)'[v]")
-                     .arg(audio ? "[a]" : "").arg(scaleHeight);
+        graph += QString("[joined]%1;[joined]scale='if(gt(iw,ih),-2,%2)':'if(gt(iw,ih),%2,-2)'%3[v]")
+                     .arg(audio ? "[a]" : "").arg(scaleHeight).arg(rotateFilter);
     // libx264 needs even sides. Judged on the decoded frame, since the probed
     // size is the displayed one; cropping the odd pixel keeps pixels square.
     else if (!mixed)
-        graph += QString("[joined]%1;[joined]crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0[v]")
-                     .arg(audio ? "[a]" : "");
+        graph += QString("[joined]%1;[joined]crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0%2[v]")
+                     .arg(audio ? "[a]" : "").arg(rotateFilter);
+    else if (!rotateFilter.isEmpty())
+        graph += QString("[joined]%1;[joined]%2[v]")
+                     .arg(audio ? "[a]" : "").arg(rotateFilter.mid(1));
     else
         graph += QString("[v]") + (audio ? "[a]" : "");
     args << "-filter_complex" << graph << "-map" << "[v]";

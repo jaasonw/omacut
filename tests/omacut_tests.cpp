@@ -186,6 +186,7 @@ public:
             {QStringLiteral("canCopyMp4Muted"), true},
             {QStringLiteral("canCopyMkv"), true},
             {QStringLiteral("hasAudio"), true},
+            {QStringLiteral("audioTracks"), QVariantList{}},
             {QStringLiteral("hardwareEncoder"), QString()},
             {QStringLiteral("sourceFormat"), QStringLiteral("mp4")},
             {QStringLiteral("lastOptions"), lastExportOptions},
@@ -386,6 +387,7 @@ private slots:
     void keyframeStepJumpsBetweenIFrames();
     void waveformPeaksExtractAudioAmplitude();
     void exportSeparateClipsWritesOneFilePerClip();
+    void multiTrackAudioAndLosslessRotateExport();
     void exportOverASourceStartsOverFromTheSavedFile();
     void exportZeroLengthClipFails();
     void exportRefusesRewrittenPathOverExistingFile();
@@ -1533,6 +1535,62 @@ void BackendTests::exportSeparateClipsWritesOneFilePerClip() {
              qPrintable(QString::number(ffmpeg::probe(part1).duration)));
     QVERIFY2(qAbs(ffmpeg::probe(part2).duration - 1.0) < 0.2,
              qPrintable(QString::number(ffmpeg::probe(part2).duration)));
+}
+
+void BackendTests::multiTrackAudioAndLosslessRotateExport() {
+    const QString multiPath = m_dir.filePath(QStringLiteral("multitrack.mp4"));
+    {
+        QProcess proc;
+        proc.start(QStandardPaths::findExecutable(QStringLiteral("ffmpeg")), {
+            QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("testsrc=size=64x32:rate=10:duration=2"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("sine=frequency=440:duration=2"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("sine=frequency=880:duration=2"),
+            QStringLiteral("-map"), QStringLiteral("0:v:0"),
+            QStringLiteral("-map"), QStringLiteral("1:a:0"),
+            QStringLiteral("-map"), QStringLiteral("2:a:0"),
+            QStringLiteral("-c:v"), QStringLiteral("libx264"),
+            QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+            QStringLiteral("-g"), QStringLiteral("10"),
+            QStringLiteral("-c:a"), QStringLiteral("aac"),
+            QStringLiteral("-y"), multiPath,
+        });
+        QVERIFY(proc.waitForFinished(10000));
+        QCOMPARE(proc.exitCode(), 0);
+    }
+
+    const ffmpeg::VideoInfo probed = ffmpeg::probe(multiPath);
+    QVERIFY(probed.ok);
+    QCOMPARE(probed.audioTracks.size(), 2);
+    QCOMPARE(probed.width, 64);
+    QCOMPARE(probed.height, 32);
+
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QSignalSpy doneSpy(&backend, &Backend::exportDone);
+    QSignalSpy failedSpy(&backend, &Backend::exportFailed);
+
+    QVERIFY(backend.load(QUrl::fromLocalFile(multiPath)));
+    waitForProbe(backend);
+
+    ffmpeg::ExportOptions opts;
+    opts.streamCopy = true;
+    opts.keepAudio = true;
+    opts.audioTrack = 1;
+    opts.rotation = 90;
+    const QString outPath = m_dir.filePath(QStringLiteral("rotated-track2.mp4"));
+    backend.exportClips(QUrl::fromLocalFile(outPath), backend.timeline()->clips(), opts);
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() + failedSpy.count() > 0, 20000);
+    QCOMPARE(failedSpy.count(), 0);
+
+    const ffmpeg::VideoInfo exported = ffmpeg::probe(outPath);
+    QVERIFY(exported.ok);
+    QCOMPARE(exported.audioTracks.size(), 1);
+    QCOMPARE(exported.width, 32);
+    QCOMPARE(exported.height, 64);
 }
 
 void BackendTests::exportOverASourceStartsOverFromTheSavedFile() {
