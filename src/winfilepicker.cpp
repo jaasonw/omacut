@@ -94,7 +94,7 @@ bool readResultPath(IFileDialog *dialog, QString *path) {
 
 constexpr DWORD kQualityGroupId = 100;
 constexpr DWORD kQualityComboId = 101;
-}  // namespace
+}
 
 WinFilePicker::WinFilePicker(QObject *parent) : FilePicker(parent) {}
 
@@ -168,12 +168,15 @@ void WinFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scal
         }
 
         const QFileInfo target(suggestedUrl.toLocalFile());
+        const bool isMkv = target.suffix().compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0;
         const std::wstring title = tr("Save Video File").toStdWString();
         const std::wstring okLabel = tr("Export").toStdWString();
-        const std::wstring mp4Label = tr("MP4 video").toStdWString();
+        const std::wstring filterLabel = isMkv
+            ? std::wstring(L"MKV video")
+            : tr("MP4 video").toStdWString();
         const std::wstring fileName = target.fileName().toStdWString();
         const COMDLG_FILTERSPEC filters[] = {
-            {mp4Label.c_str(), L"*.mp4"},
+            {filterLabel.c_str(), isMkv ? L"*.mkv" : L"*.mp4"},
         };
 
         DWORD options = 0;
@@ -183,7 +186,7 @@ void WinFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scal
         dialog->SetOkButtonLabel(okLabel.c_str());
         dialog->SetFileTypes(1, filters);
         dialog->SetFileTypeIndex(1);
-        dialog->SetDefaultExtension(L"mp4");
+        dialog->SetDefaultExtension(isMkv ? L"mkv" : L"mp4");
         setInitialFolder(dialog.get(), target.absolutePath());
         if (!fileName.empty())
             dialog->SetFileName(fileName.c_str());

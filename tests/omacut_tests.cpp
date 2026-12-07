@@ -177,8 +177,26 @@ public:
         ++addCount;
         lastAddAt = t;
     }
+    Q_INVOKABLE QVariantMap exportInfo() const {
+        return {
+            {QStringLiteral("heights"), QVariantList{1080, 720}},
+            {QStringLiteral("singleSource"), true},
+            {QStringLiteral("canCopyMp4"), true},
+            {QStringLiteral("canCopyMp4Muted"), true},
+            {QStringLiteral("canCopyMkv"), true},
+            {QStringLiteral("hasAudio"), true},
+            {QStringLiteral("hardwareEncoder"), QString()},
+            {QStringLiteral("sourceFormat"), QStringLiteral("mp4")},
+            {QStringLiteral("lastOptions"), lastExportOptions},
+        };
+    }
     Q_INVOKABLE void exportDialog() {
         ++exportCount;
+        exportedClips = timeline.clips();
+    }
+    Q_INVOKABLE void exportWithOptions(const QVariantMap &options) {
+        ++exportCount;
+        lastExportOptions = options;
         exportedClips = timeline.clips();
     }
     Q_INVOKABLE void saveFrame(double) {}
@@ -202,6 +220,7 @@ public:
 
     Timeline timeline;
     edit::Clips exportedClips;
+    QVariantMap lastExportOptions;
     int openCount = 0;
     int addCount = 0;
     double lastAddAt = -1;
@@ -360,6 +379,7 @@ private slots:
     void exportSkipsClipsWhoseVideoIsGone();
     void exportBlocksOpeningVideos();
     void exportClipCanReplaceSourceFile();
+    void exportWithOverwriteSkipsFilePicker();
     void exportOverASourceStartsOverFromTheSavedFile();
     void exportZeroLengthClipFails();
     void exportRefusesRewrittenPathOverExistingFile();
@@ -1384,6 +1404,36 @@ void BackendTests::exportClipCanReplaceSourceFile() {
     QVERIFY(!QFileInfo::exists(sourcePath + QStringLiteral(".omacut-part.mp4")));
 }
 
+void BackendTests::exportWithOverwriteSkipsFilePicker() {
+    const QString sourcePath = makeVideo(QStringLiteral("overwrite-direct.mp4"), 3.0, true);
+    QVERIFY(!sourcePath.isEmpty());
+
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QSignalSpy doneSpy(&backend, &Backend::exportDone);
+    QSignalSpy failedSpy(&backend, &Backend::exportFailed);
+
+    QVERIFY(backend.load(QUrl::fromLocalFile(sourcePath)));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+
+    backend.timeline()->setClip(0, 0.0, 1.0);
+    backend.exportWithOptions({
+        {QStringLiteral("overwriteOriginal"), true},
+        {QStringLiteral("streamCopy"), true},
+        {QStringLiteral("format"), QStringLiteral("mp4")},
+    });
+    QCOMPARE(picker->exportCount, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() + failedSpy.count() > 0, 20000);
+    QCOMPARE(failedSpy.count(), 0);
+    QCOMPARE(doneSpy.first().at(0).toString(), sourcePath);
+
+    waitForProbe(backend);
+    QVERIFY2(qAbs(backend.timeline()->duration() - 1.0) < 0.15,
+             qPrintable(QString::number(backend.timeline()->duration())));
+}
+
 void BackendTests::exportOverASourceStartsOverFromTheSavedFile() {
     const QString sourcePath = makeVideo(QStringLiteral("overwritten.mp4"), 3.0, true);
     QVERIFY(!sourcePath.isEmpty());
@@ -1617,7 +1667,10 @@ void BackendTests::qmlShortcutsTriggerBackendActions() {
     QTest::qWait(100);
 
     QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    QTest::keyClick(window, Qt::Key_Return);
     QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
 
     QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
     QTRY_COMPARE_WITH_TIMEOUT(backend.openCount, 1, 3000);
@@ -2466,7 +2519,10 @@ void BackendTests::qmlHelpOverlayBlocksEditingKeys() {
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("helpVisible").toBool(), false, 3000);
     QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    QTest::keyClick(window, Qt::Key_Return);
     QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
     QTest::keyClick(window, Qt::Key_Right);
     QTRY_COMPARE_WITH_TIMEOUT(playhead(harness), 1.0, 3000);
     QTest::keyClick(window, Qt::Key_S);
@@ -2505,14 +2561,17 @@ void BackendTests::qmlQuitConfirmsUnexportedEdit() {
     // Right didn't seek: the playhead is still on the trimmed clip's first frame.
     QCOMPARE(playhead(harness), 0.0);
 
-    // Enter on the default Export focus exports, as does Ctrl+S.
+    // Enter on the default Export focus opens the export settings dialog; Enter confirms.
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QTest::keyClick(window, Qt::Key_Return);
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
 
-    // The buttons work with the mouse too: Cancel dismisses, Export exports.
+    // The buttons work with the mouse too: Cancel dismisses, Export opens export settings.
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QQuickItem *cancelButton = dialogButton(window, QStringLiteral("Cancel"));
@@ -2526,8 +2585,11 @@ void BackendTests::qmlQuitConfirmsUnexportedEdit() {
     QQuickItem *exportButton = dialogButton(window, QStringLiteral("Export"));
     QVERIFY(exportButton);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenter(exportButton));
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 2, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 2, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
 
     // A completed export cleans the edit; changing it again re-dirties.
     backend.announceExportDone();
@@ -2979,12 +3041,17 @@ void BackendTests::copyArgsStreamCopyPureCuts() {
     ffmpeg::VideoInfo oddWebm = h264;
     oddWebm.width = 33;
     oddWebm.videoCodec = QStringLiteral("vp9");
-    QVERIFY(!ffmpeg::canStreamCopy(single, oddWebm, 0));
+    QVERIFY(!ffmpeg::canStreamCopy(single, oddWebm, 0, QStringLiteral("mp4")));
+    QVERIFY(ffmpeg::canStreamCopy(single, oddWebm, 0, QStringLiteral("mkv")));
 
     const QStringList singleArgs = ffmpeg::copyArgs(single, QStringLiteral("out.mp4"));
     QVERIFY(singleArgs.contains(QStringLiteral("copy")));
     QVERIFY(!singleArgs.contains(QStringLiteral("libx264")));
     QVERIFY(singleArgs.contains(QStringLiteral("+faststart")));
+
+    const QStringList mutedMkv = ffmpeg::copyArgs(single, QStringLiteral("out.mkv"), {}, false, QStringLiteral("mkv"));
+    QVERIFY(mutedMkv.contains(QStringLiteral("-an")));
+    QVERIFY(!mutedMkv.contains(QStringLiteral("+faststart")));
 
     const QList<ffmpeg::Segment> multi = {{QStringLiteral("in.mp4"), 0.0, 1.0, true},
                                           {QStringLiteral("in.mp4"), 2.0, 3.0, true}};
@@ -2993,6 +3060,20 @@ void BackendTests::copyArgsStreamCopyPureCuts() {
                                                    QStringLiteral("list.txt"));
     QVERIFY(multiArgs.contains(QStringLiteral("concat")));
     QVERIFY(multiArgs.contains(QStringLiteral("copy")));
+
+    ffmpeg::ExportOptions nvencOpts;
+    nvencOpts.streamCopy = false;
+    nvencOpts.crf = 23;
+    nvencOpts.keepAudio = false;
+    nvencOpts.hardwareEncode = true;
+    nvencOpts.format = QStringLiteral("mkv");
+    const QStringList gpuArgs = ffmpeg::trimArgs(single, QStringLiteral("out.mkv"),
+                                                 1920, 1080, nvencOpts, QStringLiteral("h264_nvenc"));
+    QVERIFY(gpuArgs.contains(QStringLiteral("h264_nvenc")));
+    QVERIFY(gpuArgs.contains(QStringLiteral("-cq")));
+    QVERIFY(gpuArgs.contains(QStringLiteral("23")));
+    QVERIFY(gpuArgs.contains(QStringLiteral("-an")));
+    QVERIFY(!gpuArgs.contains(QStringLiteral("+faststart")));
 }
 
 void BackendTests::exportHeightsNeverUpscale() {
@@ -3357,8 +3438,11 @@ void BackendTests::qmlDialogsAnswerFromTheKeyboard() {
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QTest::keyClick(window, Qt::Key_E, Qt::AltModifier);
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
 
     // The same in the open confirmation: focus on keeping the edit, Alt+O opens.
     QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
@@ -3409,8 +3493,11 @@ void BackendTests::qmlDialogsAnswerToABareLetter() {
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QTest::keyClick(window, Qt::Key_E);
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
 
     // Holding Q to ask must not answer: its repeats are not a second press.
     QSignalSpy quitSpy(&harness.engine(), &QQmlApplicationEngine::quit);

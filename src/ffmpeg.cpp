@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 #include <QByteArrayView>
 #include <QCoreApplication>
@@ -355,15 +356,64 @@ QStringList frameArgs(const QString &path, double frameTime, double keyframeTime
     };
 }
 
-bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source, int scaleHeight) {
+QString hardwareEncoder() {
+    static std::once_flag once;
+    static QString detected;
+    std::call_once(once, [] {
+        const QString ffmpegBin = toolPath("ffmpeg");
+        if (ffmpegBin.isEmpty())
+            return;
+#ifdef Q_OS_WIN
+        const QStringList candidates = {
+            QStringLiteral("h264_nvenc"),
+            QStringLiteral("h264_amf"),
+            QStringLiteral("h264_qsv"),
+            QStringLiteral("h264_mf"),
+        };
+#elif defined(Q_OS_MACOS)
+        const QStringList candidates = {QStringLiteral("h264_videotoolbox")};
+#else
+        const QStringList candidates = {
+            QStringLiteral("h264_nvenc"),
+            QStringLiteral("h264_qsv"),
+        };
+#endif
+        for (const QString &encoder : candidates) {
+            QProcess proc;
+            proc.start(ffmpegBin, {
+                "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.04",
+                "-frames:v", "1", "-pix_fmt", "yuv420p",
+                "-c:v", encoder, "-f", "null", "-",
+            });
+            if (!proc.waitForFinished(4000)) {
+                proc.kill();
+                proc.waitForFinished(1000);
+                continue;
+            }
+            if (proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
+                detected = encoder;
+                return;
+            }
+        }
+    });
+    return detected;
+}
+
+bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source,
+                   int scaleHeight, const QString &format, bool keepAudio) {
     if (scaleHeight != 0 || segments.isEmpty())
-        return false;
-    if (source.width <= 0 || source.height <= 0 || (source.width & 1) != 0 || (source.height & 1) != 0)
         return false;
     for (const Segment &segment : segments) {
         if (segment.path != segments.first().path)
             return false;
     }
+
+    if (format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0)
+        return !source.videoCodec.isEmpty();
+
+    if (source.width <= 0 || source.height <= 0 || (source.width & 1) != 0 || (source.height & 1) != 0)
+        return false;
 
     auto in = [](const QString &value, std::initializer_list<const char *> allowed) {
         for (const char *name : allowed) {
@@ -374,7 +424,8 @@ bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source, int 
     };
     if (!in(source.videoCodec, {"h264", "hevc", "av1", "mpeg4"}))
         return false;
-    if (source.audio && !in(source.audioCodec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"}))
+    if (keepAudio && source.audio
+        && !in(source.audioCodec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"}))
         return false;
     return true;
 }
@@ -394,9 +445,9 @@ QString concatList(const QList<Segment> &segments) {
 }
 
 QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
-                     const QString &concatListPath) {
+                     const QString &concatListPath, bool keepAudio, const QString &format) {
     QStringList args = {"-y", "-loglevel", "error", "-progress", "pipe:1"};
-    const bool audio = !segments.isEmpty() && segments.first().audio;
+    const bool audio = keepAudio && !segments.isEmpty() && segments.first().audio;
     if (segments.size() == 1) {
         const Segment &segment = segments.first();
         const QString length = QString::number(qMax(segment.end - segment.start, 0.0), 'f', 3);
@@ -409,16 +460,24 @@ QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
     args << "-map" << "0:V:0";
     if (audio)
         args << "-map" << "0:a:0";
-    args << "-c" << "copy" << "-movflags" << "+faststart" << dst;
+    else
+        args << "-an";
+    args << "-c" << "copy";
+    if (format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) != 0)
+        args << "-movflags" << "+faststart";
+    args << dst;
     return args;
 }
 
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
-                     int width, int height, int scaleHeight) {
+                     int width, int height, const ExportOptions &options,
+                     const QString &videoEncoder) {
+    const int scaleHeight = options.scaleHeight;
+    const int crf = qBound(0, options.crf, 51);
     bool audio = false;
     bool mixed = false;
     for (const Segment &segment : segments) {
-        audio = audio || segment.audio;
+        audio = audio || (options.keepAudio && segment.audio);
         mixed = mixed || segment.path != segments.first().path;
     }
 
@@ -446,11 +505,13 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
                          "scale=%2:%3:force_original_aspect_ratio=decrease,"
                          "pad=%2:%3:-1:-1,setsar=1,format=yuv420p[v%1];")
                      .arg(i).arg(width / 2 * 2).arg(height / 2 * 2);
-        if (segment.audio)
-            graph += QString("[%1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%1];").arg(i);
-        else if (audio)
-            graph += QString("anullsrc=r=48000:cl=stereo,atrim=duration=%2,aformat=sample_fmts=fltp[a%1];")
-                         .arg(i).arg(length);
+        if (audio) {
+            if (segment.audio)
+                graph += QString("[%1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%1];").arg(i);
+            else
+                graph += QString("anullsrc=r=48000:cl=stereo,atrim=duration=%2,aformat=sample_fmts=fltp[a%1];")
+                             .arg(i).arg(length);
+        }
         inputs += QString("[v%1]").arg(i) + (audio ? QString("[a%1]").arg(i) : QString());
     }
     graph += inputs + QString("concat=n=%1:v=1:a=%2").arg(segments.size()).arg(audio ? 1 : 0);
@@ -470,14 +531,39 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
     args << "-filter_complex" << graph << "-map" << "[v]";
     if (audio)
         args << "-map" << "[a]" << "-c:a" << "aac";
-    // +faststart puts the moov atom up front so shared clips start playing
-    // before they finish downloading; yuv420p keeps RGB/4:4:4/10-bit sources
-    // playable everywhere.
-    args << "-c:v" << "libx264" << "-pix_fmt" << "yuv420p"
-         << "-preset" << "veryfast" << "-crf" << "18"
-         << "-movflags" << "+faststart"
-         << dst;
+    else
+        args << "-an";
+
+    const QString encoder = videoEncoder.isEmpty() ? QStringLiteral("libx264") : videoEncoder;
+    args << "-c:v" << encoder << "-pix_fmt" << "yuv420p";
+    if (encoder == QLatin1String("h264_nvenc")) {
+        args << "-preset" << "p4" << "-rc" << "vbr" << "-cq" << QString::number(crf) << "-b:v" << "0";
+    } else if (encoder == QLatin1String("h264_amf")) {
+        args << "-rc" << "cqp" << "-qp_i" << QString::number(crf) << "-qp_p" << QString::number(crf);
+    } else if (encoder == QLatin1String("h264_qsv")) {
+        args << "-global_quality" << QString::number(crf);
+    } else if (encoder == QLatin1String("h264_mf")) {
+        const int mfQuality = crf <= 20 ? 85 : crf <= 25 ? 70 : 55;
+        args << "-rate_control" << "quality" << "-quality" << QString::number(mfQuality);
+    } else if (encoder == QLatin1String("h264_videotoolbox")) {
+        const int vtQuality = crf <= 20 ? 75 : crf <= 25 ? 60 : 45;
+        args << "-q:v" << QString::number(vtQuality);
+    } else {
+        args << "-preset" << "veryfast" << "-crf" << QString::number(crf);
+    }
+
+    // +faststart puts the moov atom up front for MP4 playback over HTTP.
+    if (options.format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) != 0)
+        args << "-movflags" << "+faststart";
+    args << dst;
     return args;
+}
+
+QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
+                     int width, int height, int scaleHeight) {
+    ExportOptions options;
+    options.scaleHeight = scaleHeight;
+    return trimArgs(segments, dst, width, height, options);
 }
 
 }  // namespace ffmpeg

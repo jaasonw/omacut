@@ -30,15 +30,17 @@
 #include "thumbprovider.h"
 
 namespace {
-QString mp4PathFor(const QString &path) {
+QString containerPathFor(const QString &path, const QString &format) {
+    const QString ext = format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("mkv") : QStringLiteral("mp4");
     const QFileInfo file(path);
-    if (file.suffix().compare(QStringLiteral("mp4"), Qt::CaseInsensitive) == 0)
+    if (file.suffix().compare(ext, Qt::CaseInsensitive) == 0)
         return path;
 
     const QString baseName = file.completeBaseName().isEmpty()
         ? file.fileName()
         : file.completeBaseName();
-    return file.dir().filePath(baseName + QStringLiteral(".mp4"));
+    return file.dir().filePath(baseName + QLatin1Char('.') + ext);
 }
 
 bool replaceWithTemp(const QString &tmpPath, const QString &outPath, bool *retryable = nullptr) {
@@ -133,7 +135,10 @@ void Backend::wireFilePicker() {
             load(url);
     });
     connect(m_filePicker, &FilePicker::exportSelected, this, [this](const QUrl &url, int scaleHeight) {
-        exportClips(url, m_exportDialogClips, scaleHeight);
+        ffmpeg::ExportOptions options = m_exportDialogOptions;
+        if (scaleHeight > 0)
+            options.scaleHeight = scaleHeight;
+        exportClips(url, m_exportDialogClips, options);
     });
     connect(m_filePicker, &FilePicker::failed, this, &Backend::loadError);
 }
@@ -343,13 +348,101 @@ void Backend::addVideoDialog(double t) {
     m_filePicker->openVideo();
 }
 
+QVariantMap Backend::exportInfo() const {
+    QVariantMap info;
+    if (m_videos.isEmpty())
+        return info;
+
+    const edit::Clips merged = edit::merged(m_timeline.clips());
+    QList<ffmpeg::Segment> segments;
+    int frameSource = -1;
+    bool hasAudio = false;
+    bool singleSource = true;
+    for (const edit::Clip &clip : merged) {
+        if (clip.source < 0 || clip.source >= m_videos.size() || clip.out <= clip.in)
+            continue;
+        if (frameSource < 0)
+            frameSource = clip.source;
+        else if (clip.source != frameSource)
+            singleSource = false;
+        const ffmpeg::VideoInfo &video = m_videos[clip.source].info;
+        hasAudio = hasAudio || video.audio;
+        segments.append({video.path, clip.in, clip.out, video.audio});
+    }
+    if (frameSource < 0)
+        return info;
+
+    const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
+    QVariantList heights;
+    for (const int h : exportHeights(frame.width, frame.height))
+        heights.append(h);
+
+    QVariantMap last;
+    last.insert(QStringLiteral("streamCopy"), m_lastExportOptions.streamCopy);
+    last.insert(QStringLiteral("scaleHeight"), m_lastExportOptions.scaleHeight);
+    last.insert(QStringLiteral("crf"), m_lastExportOptions.crf);
+    last.insert(QStringLiteral("keepAudio"), m_lastExportOptions.keepAudio);
+    last.insert(QStringLiteral("hardwareEncode"), m_lastExportOptions.hardwareEncode);
+    last.insert(QStringLiteral("format"), m_lastExportOptions.format);
+
+    const QFileInfo srcFile(m_videos.first().info.path);
+    const QString srcSuffix = srcFile.suffix().toLower();
+    const QString sourceFormat = (srcSuffix == QLatin1String("mp4") || srcSuffix == QLatin1String("mkv"))
+        ? srcSuffix : QString();
+
+    info.insert(QStringLiteral("heights"), heights);
+    info.insert(QStringLiteral("singleSource"), singleSource);
+    info.insert(QStringLiteral("canCopyMp4"),
+                ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mp4"), true));
+    info.insert(QStringLiteral("canCopyMp4Muted"),
+                ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mp4"), false));
+    info.insert(QStringLiteral("canCopyMkv"),
+                ffmpeg::canStreamCopy(segments, frame, 0, QStringLiteral("mkv"), true));
+    info.insert(QStringLiteral("hasAudio"), hasAudio);
+    info.insert(QStringLiteral("hardwareEncoder"), ffmpeg::hardwareEncoder());
+    info.insert(QStringLiteral("sourceFormat"), sourceFormat);
+    info.insert(QStringLiteral("lastOptions"), last);
+    return info;
+}
+
 void Backend::exportDialog() {
     if (m_videos.isEmpty())
         return;
 
     m_exportDialogClips = m_timeline.clips();
+    m_exportDialogOptions = ffmpeg::ExportOptions{};
     const ffmpeg::VideoInfo &frame = m_videos.value(m_exportDialogClips.value(0).source).info;
     m_filePicker->exportVideo(suggestedExportUrl(), exportHeights(frame.width, frame.height));
+}
+
+void Backend::exportWithOptions(const QVariantMap &options) {
+    if (m_videos.isEmpty())
+        return;
+
+    ffmpeg::ExportOptions parsed;
+    parsed.streamCopy = options.value(QStringLiteral("streamCopy"), true).toBool();
+    parsed.scaleHeight = qMax(0, options.value(QStringLiteral("scaleHeight"), 0).toInt());
+    parsed.crf = qBound(0, options.value(QStringLiteral("crf"), 18).toInt(), 51);
+    parsed.keepAudio = options.value(QStringLiteral("keepAudio"), true).toBool();
+    parsed.hardwareEncode = options.value(QStringLiteral("hardwareEncode"), false).toBool();
+    const QString fmt = options.value(QStringLiteral("format"), QStringLiteral("mp4")).toString();
+    parsed.format = fmt.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("mkv") : QStringLiteral("mp4");
+
+    m_exportDialogClips = m_timeline.clips();
+    m_exportDialogOptions = parsed;
+    m_lastExportOptions = parsed;
+
+    const bool overwrite = options.value(QStringLiteral("overwriteOriginal"), false).toBool();
+    if (overwrite) {
+        const QString srcSuffix = QFileInfo(m_videos.first().info.path).suffix().toLower();
+        if (srcSuffix == QLatin1String("mp4") || srcSuffix == QLatin1String("mkv")) {
+            parsed.format = srcSuffix;
+            exportClips(m_videos.first().url, m_exportDialogClips, parsed);
+            return;
+        }
+    }
+    m_filePicker->exportVideo(suggestedExportUrl(parsed.format), {});
 }
 
 void Backend::stepFrame(double t, int direction) {
@@ -514,17 +607,29 @@ QList<int> Backend::exportHeights(int width, int height) {
     return heights;
 }
 
-QUrl Backend::suggestedExportUrl() const {
+QUrl Backend::suggestedExportUrl(const QString &format) const {
     if (m_videos.isEmpty())
         return {};
+    const QString ext = format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("mkv") : QStringLiteral("mp4");
     const QFileInfo src(m_videos.first().info.path);
-    const QString target = src.dir().filePath(src.completeBaseName() + "_trimmed.mp4");
+    const QString target = src.dir().filePath(src.completeBaseName() + QStringLiteral("_trimmed.") + ext);
     return QUrl::fromLocalFile(target);
 }
 
 void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHeight) {
+    ffmpeg::ExportOptions options;
+    options.scaleHeight = scaleHeight;
+    exportClips(dst, clips, options);
+}
+
+void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpeg::ExportOptions &options) {
     if (m_videos.isEmpty() || busy())
         return;
+
+    ffmpeg::ExportOptions normalized = options;
+    normalized.format = options.format.compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("mkv") : QStringLiteral("mp4");
 
     QList<ffmpeg::Segment> segments;
     // The first clip that still has its video sets the frame.
@@ -544,7 +649,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         return;
     }
 
-    // Forcing the .mp4 suffix can redirect the write to a file the save
+    // Forcing the container suffix can redirect the write to a file the save
     // dialog never asked the user about overwriting — refuse rather than
     // silently replace it.
     QString selectedPath;
@@ -552,7 +657,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         emit exportFailed(QStringLiteral("Only local files can be exported to."));
         return;
     }
-    const QString outPath = mp4PathFor(selectedPath);
+    const QString outPath = containerPathFor(selectedPath, normalized.format);
     if (outPath != selectedPath && QFileInfo::exists(outPath)) {
         emit exportFailed(tr("%1 already exists.")
                               .arg(QFileInfo(outPath).fileName()));
@@ -570,14 +675,17 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
 
     // Encode to a sibling temp file and atomically replace the target only after
     // success, so failed/cancelled exports preserve any existing file.
-    const QString tmpPath = outPath + QStringLiteral(".omacut-part.mp4");
+    const QString tmpPath = outPath + QStringLiteral(".omacut-part.") + normalized.format;
     QFile::remove(tmpPath);
     const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
-    const QStringList encodeArgs = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
+    const QStringList cpuArgs = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height,
+                                                 normalized, QStringLiteral("libx264"));
 
-    QStringList primaryArgs = encodeArgs;
+    QStringList primaryArgs = cpuArgs;
     QStringList fallbackArgs;
-    if (ffmpeg::canStreamCopy(segments, frame, scaleHeight)) {
+    if (normalized.streamCopy
+        && ffmpeg::canStreamCopy(segments, frame, normalized.scaleHeight,
+                                 normalized.format, normalized.keepAudio)) {
         QString concatPath;
         bool concatReady = true;
         if (segments.size() > 1) {
@@ -592,8 +700,16 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
             }
         }
         if (concatReady) {
-            primaryArgs = ffmpeg::copyArgs(segments, tmpPath, concatPath);
-            fallbackArgs = encodeArgs;
+            primaryArgs = ffmpeg::copyArgs(segments, tmpPath, concatPath,
+                                           normalized.keepAudio, normalized.format);
+            fallbackArgs = cpuArgs;
+        }
+    } else if (normalized.hardwareEncode) {
+        const QString hw = ffmpeg::hardwareEncoder();
+        if (!hw.isEmpty()) {
+            primaryArgs = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height,
+                                           normalized, hw);
+            fallbackArgs = cpuArgs;
         }
     }
 
@@ -647,7 +763,6 @@ void Backend::runExportProcess(const QString &ffmpegBin, const QStringList &args
                     m_exportConcatList.clear();
                 }
                 if (exitStatus != QProcess::NormalExit || code != 0) {
-                    // Stream copy can fail on quirky streams; fall back to full re-encode.
                     if (!fallbackArgs.isEmpty()) {
                         QFile::remove(tmpPath);
                         setStatus(tr("Exporting %1%").arg(0));

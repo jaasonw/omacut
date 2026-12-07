@@ -145,8 +145,8 @@ PortalFileFilter mp4Filter() {
     return {QCoreApplication::translate("PortalFilePicker", "MP4 video"), {{0, QStringLiteral("*.mp4")}}};
 }
 
-PortalFileFilters mp4Filters() {
-    return {mp4Filter()};
+PortalFileFilter mkvFilter() {
+    return {QStringLiteral("MKV video"), {{0, QStringLiteral("*.mkv")}}};
 }
 
 QString portalToken() {
@@ -187,14 +187,16 @@ void PortalFilePicker::openVideo() {
 
 void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) {
     const QFileInfo target(suggestedUrl.toLocalFile());
+    const bool isMkv = target.suffix().compare(QStringLiteral("mkv"), Qt::CaseInsensitive) == 0;
+    const PortalFileFilter filter = isMkv ? mkvFilter() : mp4Filter();
 
     QVariantMap options;
     options.insert(QStringLiteral("accept_label"), tr("Export"));
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
     options.insert(QStringLiteral("current_name"), target.fileName());
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(mp4Filters()));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(mp4Filter()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{filter}));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(filter));
 
     // A "Quality" combo in the save dialog, only when there's a real downscale
     // to offer — sources at or below 720p just export as they are.

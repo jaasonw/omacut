@@ -66,24 +66,30 @@ struct Segment {
     bool audio = false;
 };
 
-// Whether segments from a single video can be stream-copied into MP4 without
-// re-encoding (Original quality, single source, even sides, MP4-safe codecs).
-bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source, int scaleHeight = 0);
+struct ExportOptions {
+    int scaleHeight = 0;
+    bool streamCopy = true;
+    int crf = 18;
+    bool keepAudio = true;
+    bool hardwareEncode = false;
+    QString format = QStringLiteral("mp4");
+};
 
-// FFmpeg concat demuxer script for multi-segment stream-copy cuts.
+QString hardwareEncoder();
+
+bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source,
+                   int scaleHeight = 0, const QString &format = QStringLiteral("mp4"),
+                   bool keepAudio = true);
+
 QString concatList(const QList<Segment> &segments);
 
-// Build lossless stream-copy ffmpeg arguments (-c copy) for single-source cuts.
-// Multiple segments require concatListPath from concatList().
 QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
-                     const QString &concatListPath = {});
+                     const QString &concatListPath = {}, bool keepAudio = true,
+                     const QString &format = QStringLiteral("mp4"));
 
-// Build the ffmpeg argument list that writes the segments, back to back, to
-// dst. Cuts are frame-accurate and re-encoded with libx264/aac. Segments from
-// different videos are fitted into width x height, letterboxed, with silence
-// for any without audio. A non-zero scaleHeight downscales so the shorter
-// side becomes scaleHeight (1080p of a portrait video is 1080 wide), always
-// preserving the aspect ratio.
+QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
+                     int width, int height, const ExportOptions &options,
+                     const QString &videoEncoder = QStringLiteral("libx264"));
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
                      int width, int height, int scaleHeight = 0);
 

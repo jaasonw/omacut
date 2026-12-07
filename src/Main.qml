@@ -19,10 +19,14 @@ ApplicationWindow {
     readonly property color accentForeground: theme.accentForeground
     readonly property bool audioOutputReady: audioOutput !== null
     property var audioOutput: null
+    property real playbackVolume: 1.0
+    property bool playbackMuted: false
+    property real lastNonZeroVolume: 1.0
     property string noticeText: ""
     property bool helpVisible: false
     property bool quitConfirmVisible: false
     property bool openConfirmVisible: false
+    property bool exportDialogVisible: false
     readonly property string statusText: noticeText !== "" ? noticeText : backend.status
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
@@ -38,7 +42,7 @@ ApplicationWindow {
     // Editing shortcuts go quiet while a dialog or the help overlay is up,
     // a probe is about to replace the timeline, or a handle is dragged.
     // A confirmation or the shortcuts overlay is up, and has the keyboard.
-    readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || helpVisible
+    readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || helpVisible || exportDialogVisible
     readonly property bool editing: hasVideo && timeline.duration > 0 && !overlayOpen && !backend.probing && !editBar.interacting
 
     Material.theme: Material.Dark
@@ -84,7 +88,8 @@ ApplicationWindow {
         if (!win.hasVideo || timeline.duration <= 0 || backend.busy)
             return;
         player.pause();
-        backend.exportDialog();
+        exportDialog.loadInfo(backend.exportInfo());
+        win.exportDialogVisible = true;
     }
     function ensureAudioOutput() {
         if (audioOutput === null && win.hasVideo)
@@ -99,6 +104,15 @@ ApplicationWindow {
     }
     function playing() {
         return player.playbackState === MediaPlayer.PlayingState && !player.priming;
+    }
+    function toggleMute() {
+        if (win.playbackMuted || win.playbackVolume <= 0) {
+            win.playbackMuted = false;
+            if (win.playbackVolume <= 0)
+                win.playbackVolume = win.lastNonZeroVolume > 0 ? win.lastNonZeroVolume : 0.5;
+        } else {
+            win.playbackMuted = true;
+        }
     }
     function togglePlay() {
         if (!win.hasVideo || timeline.duration <= 0)
@@ -172,6 +186,11 @@ ApplicationWindow {
         if (win.openConfirmVisible) {
             close.accepted = false;
             win.openConfirmVisible = false;
+            return;
+        }
+        if (win.exportDialogVisible) {
+            close.accepted = false;
+            win.exportDialogVisible = false;
             return;
         }
         if (win.quitAsks) {
@@ -387,9 +406,16 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "M"
+        context: Qt.ApplicationShortcut
+        enabled: win.editing
+        onActivated: toggleMute()
+    }
+
+    Shortcut {
         sequence: "Ctrl+S"
         context: Qt.ApplicationShortcut
-        enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible
+        enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible && !win.exportDialogVisible
         onActivated: {
             win.quitConfirmVisible = false;
             exportVideo();
@@ -423,7 +449,7 @@ ApplicationWindow {
         sequence: "?"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (!win.quitConfirmVisible && !win.openConfirmVisible)
+            if (!win.quitConfirmVisible && !win.openConfirmVisible && !win.exportDialogVisible)
                 win.helpVisible = !win.helpVisible;
         }
     }
@@ -436,6 +462,8 @@ ApplicationWindow {
                 win.quitConfirmVisible = false;
             else if (win.openConfirmVisible)
                 win.openConfirmVisible = false;
+            else if (win.exportDialogVisible)
+                win.exportDialogVisible = false;
             else if (win.helpVisible)
                 win.helpVisible = false;
         }
@@ -663,7 +691,8 @@ ApplicationWindow {
             // output, so nothing watches devices before a video is open.
             property MediaDevices devices: MediaDevices {}
             device: devices.defaultAudioOutput
-            muted: player.priming
+            volume: win.playbackVolume
+            muted: player.priming || win.playbackMuted
         }
     }
 
@@ -903,9 +932,134 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.preferredHeight: 26
 
+            Row {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+                z: 1
+
+                Rectangle {
+                    id: muteBtn
+                    width: 26
+                    height: 26
+                    radius: 13
+                    color: muteHover.hovered ? "#2c2c2f" : "transparent"
+
+                    Canvas {
+                        id: volumeIcon
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        property bool isMuted: win.playbackMuted || win.playbackVolume <= 0
+                        property real level: win.playbackVolume
+                        onIsMutedChanged: requestPaint()
+                        onLevelChanged: requestPaint()
+                        onPaint: {
+                            var ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            ctx.fillStyle = isMuted ? "#7a7a80" : "#d6d6da";
+                            ctx.strokeStyle = isMuted ? "#7a7a80" : "#d6d6da";
+                            ctx.lineWidth = 1.6;
+                            ctx.lineCap = "round";
+                            ctx.lineJoin = "round";
+
+                            ctx.beginPath();
+                            ctx.moveTo(2, 6);
+                            ctx.lineTo(5, 6);
+                            ctx.lineTo(9, 2.5);
+                            ctx.lineTo(9, 13.5);
+                            ctx.lineTo(5, 10);
+                            ctx.lineTo(2, 10);
+                            ctx.closePath();
+                            ctx.fill();
+
+                            if (isMuted) {
+                                ctx.beginPath();
+                                ctx.moveTo(11.5, 5.5);
+                                ctx.lineTo(15, 10.5);
+                                ctx.moveTo(15, 5.5);
+                                ctx.lineTo(11.5, 10.5);
+                                ctx.stroke();
+                            } else {
+                                if (level > 0.01) {
+                                    ctx.beginPath();
+                                    ctx.arc(9.5, 8, 2.6, -0.75, 0.75);
+                                    ctx.stroke();
+                                }
+                                if (level > 0.5) {
+                                    ctx.beginPath();
+                                    ctx.arc(9.5, 8, 5.0, -0.75, 0.75);
+                                    ctx.stroke();
+                                }
+                            }
+                        }
+                    }
+
+                    HoverHandler {
+                        id: muteHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                    TapHandler { onTapped: win.toggleMute() }
+                    ToolTip.visible: muteHover.hovered
+                    ToolTip.text: (win.playbackMuted || win.playbackVolume <= 0) ? "Unmute (M)" : "Mute (M)"
+                }
+
+                Slider {
+                    id: volumeSlider
+                    width: 78
+                    height: 26
+                    from: 0.0
+                    to: 1.0
+                    stepSize: 0.01
+                    value: win.playbackMuted ? 0.0 : win.playbackVolume
+                    focusPolicy: Qt.NoFocus
+                    onMoved: {
+                        win.playbackVolume = value;
+                        if (value > 0) {
+                            win.lastNonZeroVolume = value;
+                            win.playbackMuted = false;
+                        } else {
+                            win.playbackMuted = true;
+                        }
+                    }
+                    background: Rectangle {
+                        x: volumeSlider.leftPadding
+                        y: volumeSlider.topPadding + volumeSlider.availableHeight / 2 - height / 2
+                        width: volumeSlider.availableWidth
+                        height: 3
+                        radius: 1.5
+                        color: "#3a3a3e"
+                        Rectangle {
+                            width: volumeSlider.visualPosition * parent.width
+                            height: parent.height
+                            radius: 1.5
+                            color: win.accent
+                        }
+                    }
+                    handle: Rectangle {
+                        x: volumeSlider.leftPadding + volumeSlider.visualPosition * (volumeSlider.availableWidth - width)
+                        y: volumeSlider.topPadding + volumeSlider.availableHeight / 2 - height / 2
+                        width: 11
+                        height: 11
+                        radius: 5.5
+                        color: volumeSlider.pressed ? "white" : "#e5e5ea"
+                    }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                }
+
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Math.round((win.playbackMuted ? 0 : win.playbackVolume) * 100) + "%"
+                    color: "#9898a0"
+                    font.pixelSize: 11
+                    font.family: "monospace"
+                    width: 32
+                }
+            }
+
             Label {
                 anchors.centerIn: parent
-                width: parent.width
+                width: Math.max(0, parent.width - 300)
                 visible: win.statusText !== ""
                 // ffprobe's and ffmpeg's errors are shown as they are.
                 textFormat: Text.PlainText
@@ -1107,6 +1261,16 @@ ApplicationWindow {
                 forceQuit();
             else if (index === 2)
                 exportVideo();
+        }
+    }
+
+    ExportDialog {
+        id: exportDialog
+        visible: win.exportDialogVisible
+        onDismissed: win.exportDialogVisible = false
+        onConfirmed: (options) => {
+            win.exportDialogVisible = false;
+            backend.exportWithOptions(options);
         }
     }
 

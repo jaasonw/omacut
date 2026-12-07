@@ -58,11 +58,13 @@ public:
     // Open native desktop file dialogs.
     Q_INVOKABLE void openVideoDialog();
     Q_INVOKABLE void addVideoDialog(double t);
+    Q_INVOKABLE QVariantMap exportInfo() const;
     // Exports the clips as they are when the dialog opens.
     Q_INVOKABLE void exportDialog();
+    Q_INVOKABLE void exportWithOptions(const QVariantMap &options);
 
-    // Suggested "<name>_trimmed.mp4" target next to the source.
-    QUrl suggestedExportUrl() const;
+    // Suggested "<name>_trimmed.<format>" target next to the source.
+    QUrl suggestedExportUrl(const QString &format = QStringLiteral("mp4")) const;
     // Saves the frame under t (seconds along the edit) as a PNG next to that
     // clip's video, in the background. One at a time; frameSaved or
     // frameFailed says how it went.
@@ -70,6 +72,7 @@ public:
     // Resolve the adjacent displayed frame without blocking the UI.
     Q_INVOKABLE void stepFrame(double t, int direction);
 
+    void exportClips(const QUrl &dst, const edit::Clips &clips, const ffmpeg::ExportOptions &options);
     // Write the clips to dst. A non-zero scaleHeight downscales the shorter
     // side to that size.
     void exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHeight = 0);
@@ -151,6 +154,8 @@ private:
     bool m_adding = false;
     double m_addAt = 0.0;
     edit::Clips m_exportDialogClips;
+    ffmpeg::ExportOptions m_exportDialogOptions;
+    ffmpeg::ExportOptions m_lastExportOptions;
     bool m_busy = false;
     bool m_probing = false;
     QList<PendingVideo> m_probeQueue;

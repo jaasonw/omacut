@@ -6,9 +6,11 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QThreadPool>
 #include <QUrl>
 
 #include "backend.h"
+#include "ffmpeg.h"
 #include "theme.h"
 #include "thumbprovider.h"
 #include "translator.h"
@@ -70,6 +72,8 @@ int main(int argc, char *argv[]) {
     const QStringList args = app.arguments();
     if (args.size() > 1)
         backend.load(QUrl::fromLocalFile(QFileInfo(args.at(1)).absoluteFilePath()));
+
+    QThreadPool::globalInstance()->start([] { (void)ffmpeg::hardwareEncoder(); });
 
     return app.exec();
 }
