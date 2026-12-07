@@ -10,6 +10,7 @@ QtObject {
     property int position: 0
     property int mediaStatus: MediaPlayer.LoadedMedia
     property int playbackState: MediaPlayer.StoppedState
+    property real playbackRate: 1.0
 
     function play() { playbackState = MediaPlayer.PlayingState; }
     function pause() { playbackState = MediaPlayer.PausedState; }

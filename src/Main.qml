@@ -22,6 +22,8 @@ ApplicationWindow {
     property real playbackVolume: 1.0
     property bool playbackMuted: false
     property real lastNonZeroVolume: 1.0
+    property real playbackSpeed: 1.0
+    readonly property var playbackSpeeds: [0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
     property string noticeText: ""
     property bool helpVisible: false
     property bool quitConfirmVisible: false
@@ -113,6 +115,16 @@ ApplicationWindow {
         } else {
             win.playbackMuted = true;
         }
+    }
+    function stepPlaybackSpeed(delta) {
+        var idx = playbackSpeeds.indexOf(win.playbackSpeed);
+        if (idx < 0)
+            idx = playbackSpeeds.indexOf(1.0);
+        win.playbackSpeed = playbackSpeeds[Math.max(0, Math.min(playbackSpeeds.length - 1, idx + delta))];
+    }
+    function cyclePlaybackSpeed() {
+        var idx = playbackSpeeds.indexOf(win.playbackSpeed);
+        win.playbackSpeed = playbackSpeeds[(idx + 1) % playbackSpeeds.length];
     }
     function togglePlay() {
         if (!win.hasVideo || timeline.duration <= 0)
@@ -413,6 +425,20 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "-"
+        context: Qt.ApplicationShortcut
+        enabled: win.editing
+        onActivated: stepPlaybackSpeed(-1)
+    }
+
+    Shortcut {
+        sequences: ["=", "+"]
+        context: Qt.ApplicationShortcut
+        enabled: win.editing
+        onActivated: stepPlaybackSpeed(1)
+    }
+
+    Shortcut {
         sequence: "Ctrl+S"
         context: Qt.ApplicationShortcut
         enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible && !win.exportDialogVisible
@@ -473,6 +499,7 @@ ApplicationWindow {
         id: player
         videoOutput: videoOut
         audioOutput: win.audioOutput
+        playbackRate: win.playbackSpeed
 
         // The clip on screen, and where to go once a newly set source has
         // loaded (pendingMs is -1 when nothing is waiting).
@@ -1055,11 +1082,41 @@ ApplicationWindow {
                     font.family: "monospace"
                     width: 32
                 }
+
+                Rectangle {
+                    id: speedBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 38
+                    height: 20
+                    radius: Math.min(4, theme.radius)
+                    color: speedHover.hovered ? "#35353a" : "#242427"
+                    border.width: 1
+                    border.color: win.playbackSpeed !== 1.0 ? win.accent : "#3a3a3e"
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: win.playbackSpeed + "x"
+                        color: win.playbackSpeed !== 1.0 ? win.accent : "#d6d6da"
+                        font.pixelSize: 11
+                        font.family: "monospace"
+                    }
+                    HoverHandler {
+                        id: speedHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                    TapHandler { onTapped: win.cyclePlaybackSpeed() }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: win.playbackSpeed = 1.0
+                    }
+                    ToolTip.visible: speedHover.hovered
+                    ToolTip.text: "Playback speed (- / +, right-click to reset)"
+                }
             }
 
             Label {
                 anchors.centerIn: parent
-                width: Math.max(0, parent.width - 300)
+                width: Math.max(0, parent.width - 380)
                 visible: win.statusText !== ""
                 // ffprobe's and ffmpeg's errors are shown as they are.
                 textFormat: Text.PlainText
