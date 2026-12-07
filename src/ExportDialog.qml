@@ -11,6 +11,7 @@ Rectangle {
 
     property var info: ({})
     property bool overwriteOriginal: false
+    property bool separateClips: false
     property bool streamCopy: true
     property int scaleHeight: 0
     property int crf: 18
@@ -19,13 +20,16 @@ Rectangle {
     property string format: "mp4"
 
     readonly property var heights: info && info.heights ? info.heights : []
+    readonly property int clipCount: info && info.clipCount ? info.clipCount : 1
     readonly property bool singleSource: info && info.singleSource === true
     readonly property bool hasAudio: info && info.hasAudio === true
     readonly property string hwEncoder: info && info.hardwareEncoder ? info.hardwareEncoder : ""
     readonly property string sourceFormat: info && info.sourceFormat ? info.sourceFormat : ""
-    readonly property bool canOverwrite: sourceFormat === "mp4" || sourceFormat === "mkv"
+    readonly property bool canOverwrite: !separateClips && (sourceFormat === "mp4" || sourceFormat === "mkv")
     readonly property bool canCopy: {
-        if (scaleHeight !== 0 || !singleSource)
+        if (scaleHeight !== 0)
+            return false;
+        if (!singleSource && !separateClips)
             return false;
         if (format === "mkv")
             return info && info.canCopyMkv === true;
@@ -59,6 +63,7 @@ Rectangle {
         info = exportInfo || {};
         overwriteOriginal = false;
         var last = info.lastOptions || {};
+        separateClips = (info.clipCount || 1) > 1 && last.separateClips === true;
         streamCopy = last.streamCopy !== undefined ? last.streamCopy : true;
         crf = last.crf !== undefined ? last.crf : 18;
         keepAudio = last.keepAudio !== undefined ? last.keepAudio : true;
@@ -72,6 +77,7 @@ Rectangle {
     function submit() {
         dialog.confirmed({
             overwriteOriginal: dialog.canOverwrite && dialog.overwriteOriginal,
+            separateClips: dialog.clipCount > 1 && dialog.separateClips,
             streamCopy: dialog.effectiveStreamCopy,
             scaleHeight: dialog.scaleHeight,
             crf: dialog.crf,
@@ -176,6 +182,31 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                     Layout.topMargin: -6
+                }
+
+                Label {
+                    visible: dialog.clipCount > 1
+                    text: "Clips"
+                    color: "#d6d6da"
+                    font.pixelSize: 13
+                    Layout.alignment: Qt.AlignVCenter
+                }
+                Row {
+                    visible: dialog.clipCount > 1
+                    spacing: 6
+                    OptionPill {
+                        text: "Merge"
+                        active: !dialog.separateClips
+                        onClicked: dialog.separateClips = false
+                    }
+                    OptionPill {
+                        text: "Separate (" + dialog.clipCount + ")"
+                        active: dialog.separateClips
+                        onClicked: {
+                            dialog.separateClips = true;
+                            dialog.overwriteOriginal = false;
+                        }
+                    }
                 }
 
                 Label {

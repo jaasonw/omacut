@@ -106,12 +106,18 @@ signals:
 private:
     void setBusy(bool busy);
     void setStatus(const QString &status);
-    void runExportProcess(const QString &ffmpegBin, const QStringList &args,
-                          const QString &tmpPath, const QString &outPath,
-                          double clipLen, const edit::Clips &clips,
-                          const QStringList &fallbackArgs = {});
-    void finishExportReplace(const QString &tmpPath, const QString &outPath,
-                             const edit::Clips &clips, int attemptsLeft);
+    struct ExportJob {
+        QString ffmpegBin;
+        QStringList primaryArgs;
+        QStringList fallbackArgs;
+        QString tmpPath;
+        QString outPath;
+        QString concatPath;
+        double clipLen = 0.0;
+    };
+    void startNextExportJob();
+    void runExportProcess(const ExportJob &job, bool usingFallback = false);
+    void finishExportReplace(const ExportJob &job, int attemptsLeft);
     void failExport(const QString &tmpPath, const QString &message);
     void wireFilePicker();
 
@@ -173,5 +179,9 @@ private:
     // The hidden file a frame is being written to, until it's renamed.
     QString m_framePart;
     QString m_exportConcatList;
+    QList<ExportJob> m_exportQueue;
+    edit::Clips m_exportActiveClips;
+    double m_exportTotalLen = 0.0;
+    double m_exportDoneLen = 0.0;
     QString m_status;
 };

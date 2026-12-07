@@ -180,6 +180,7 @@ public:
     Q_INVOKABLE QVariantMap exportInfo() const {
         return {
             {QStringLiteral("heights"), QVariantList{1080, 720}},
+            {QStringLiteral("clipCount"), timeline.clips().size()},
             {QStringLiteral("singleSource"), true},
             {QStringLiteral("canCopyMp4"), true},
             {QStringLiteral("canCopyMp4Muted"), true},
@@ -384,6 +385,7 @@ private slots:
     void exportWithOverwriteSkipsFilePicker();
     void keyframeStepJumpsBetweenIFrames();
     void waveformPeaksExtractAudioAmplitude();
+    void exportSeparateClipsWritesOneFilePerClip();
     void exportOverASourceStartsOverFromTheSavedFile();
     void exportZeroLengthClipFails();
     void exportRefusesRewrittenPathOverExistingFile();
@@ -1494,6 +1496,43 @@ void BackendTests::waveformPeaksExtractAudioAmplitude() {
     }
     QVERIFY(maxVal > 0.9);
     QVERIFY(ffmpeg::waveformPeaks(silent, 64).isEmpty());
+}
+
+void BackendTests::exportSeparateClipsWritesOneFilePerClip() {
+    const QString sourcePath = makeVideo(QStringLiteral("separate-src.mp4"), 3.0, true);
+    QVERIFY(!sourcePath.isEmpty());
+
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QSignalSpy doneSpy(&backend, &Backend::exportDone);
+    QSignalSpy failedSpy(&backend, &Backend::exportFailed);
+
+    QVERIFY(backend.load(QUrl::fromLocalFile(sourcePath)));
+    waitForProbe(backend);
+
+    backend.timeline()->split(1.0);
+    backend.timeline()->split(2.0);
+    backend.timeline()->removeClip(1);
+    QCOMPARE(backend.timeline()->clips().size(), 2);
+
+    ffmpeg::ExportOptions opts;
+    opts.separateClips = true;
+    opts.streamCopy = true;
+    const QString outBase = m_dir.filePath(QStringLiteral("parts.mp4"));
+    backend.exportClips(QUrl::fromLocalFile(outBase), backend.timeline()->clips(), opts);
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() + failedSpy.count() > 0, 20000);
+    QCOMPARE(failedSpy.count(), 0);
+
+    const QString part1 = m_dir.filePath(QStringLiteral("parts_1.mp4"));
+    const QString part2 = m_dir.filePath(QStringLiteral("parts_2.mp4"));
+    QVERIFY(QFileInfo::exists(part1));
+    QVERIFY(QFileInfo::exists(part2));
+    QVERIFY(ffmpeg::probe(part1).ok);
+    QVERIFY(ffmpeg::probe(part2).ok);
+    QVERIFY2(qAbs(ffmpeg::probe(part1).duration - 1.0) < 0.2,
+             qPrintable(QString::number(ffmpeg::probe(part1).duration)));
+    QVERIFY2(qAbs(ffmpeg::probe(part2).duration - 1.0) < 0.2,
+             qPrintable(QString::number(ffmpeg::probe(part2).duration)));
 }
 
 void BackendTests::exportOverASourceStartsOverFromTheSavedFile() {

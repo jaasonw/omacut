@@ -74,6 +74,7 @@ struct ExportOptions {
     int crf = 18;
     bool keepAudio = true;
     bool hardwareEncode = false;
+    bool separateClips = false;
     QString format = QStringLiteral("mp4");
 };
 
