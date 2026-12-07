@@ -24,6 +24,8 @@
 #endif
 #include <windows.h>
 #include "winfilepicker.h"
+#elif defined(Q_OS_MACOS)
+#include "macfilepicker.h"
 #else
 #include "portalfilepicker.h"
 #endif
@@ -116,6 +118,8 @@ double resolveKeyframeTarget(const QList<double> &keys, const edit::Clip &clip,
 Backend::Backend(ThumbProvider *provider, QObject *parent)
 #ifdef Q_OS_WIN
     : Backend(provider, new WinFilePicker(), parent) {}
+#elif defined(Q_OS_MACOS)
+    : Backend(provider, new MacFilePicker(), parent) {}
 #else
     : Backend(provider, new PortalFilePicker(), parent) {}
 #endif

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Rectangle {
     id: dialog
     anchors.fill: parent
-    color: "#cc000000"
+    color: theme.colors.scrim
     LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
 
@@ -111,7 +111,7 @@ Rectangle {
         opacity: enabled ? 1.0 : 0.38
         contentItem: Label {
             text: pill.text
-            color: pill.active ? theme.accentForeground : "white"
+            color: pill.active ? theme.accentForeground : theme.colors.text
             font.pixelSize: 12
             font.weight: pill.active ? Font.DemiBold : Font.Normal
             horizontalAlignment: Text.AlignHCenter
@@ -122,10 +122,10 @@ Rectangle {
             radius: Math.min(4, theme.radius)
             color: pill.active
                 ? Qt.darker(theme.accent, pill.down ? 1.2 : pill.hovered ? 1.08 : 1)
-                : pill.down ? "#3c3c40" : pill.hovered ? "#35353a" : "#2c2c2f"
+                : pill.down ? theme.colors.controlDown : pill.hovered ? theme.colors.controlHover : theme.colors.control
             border.width: pill.activeFocus ? 2 : 1
-            border.color: pill.activeFocus ? "white"
-                : pill.active ? Qt.darker(theme.accent, 1.15) : "#3a3a3e"
+            border.color: pill.activeFocus ? theme.colors.text
+                : pill.active ? Qt.darker(theme.accent, 1.15) : theme.colors.border
         }
         HoverHandler { cursorShape: pill.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     }
@@ -150,7 +150,7 @@ Rectangle {
 
             Label {
                 text: qsTr("Export")
-                color: "white"
+                color: theme.colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
@@ -163,7 +163,7 @@ Rectangle {
 
                 Label {
                     text: "Lossless cut"
-                    color: "#d6d6da"
+                    color: theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -186,7 +186,7 @@ Rectangle {
                 Item { width: 1; height: 1 }
                 Label {
                     text: dialog.copyNote
-                    color: "#9898a0"
+                    color: theme.colors.textTertiary
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
@@ -196,7 +196,7 @@ Rectangle {
                 Label {
                     visible: dialog.clipCount > 1
                     text: "Clips"
-                    color: "#d6d6da"
+                    color: theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -220,7 +220,7 @@ Rectangle {
 
                 Label {
                     text: "Format"
-                    color: dialog.overwriteOriginal ? "#6f6f76" : "#d6d6da"
+                    color: dialog.overwriteOriginal ? theme.colors.textQuiet : theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -242,7 +242,7 @@ Rectangle {
 
                 Label {
                     text: "Resolution"
-                    color: "#d6d6da"
+                    color: theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -266,7 +266,7 @@ Rectangle {
 
                 Label {
                     text: "Audio"
-                    color: "#d6d6da"
+                    color: theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -319,7 +319,7 @@ Rectangle {
 
                 Label {
                     text: "Rotate"
-                    color: "#d6d6da"
+                    color: theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -338,7 +338,7 @@ Rectangle {
 
                 Label {
                     text: qsTr("Quality")
-                    color: dialog.effectiveStreamCopy ? "#6f6f76" : "#d6d6da"
+                    color: dialog.effectiveStreamCopy ? theme.colors.textQuiet : theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -366,7 +366,7 @@ Rectangle {
 
                 Label {
                     text: "Encoder"
-                    color: dialog.effectiveStreamCopy ? "#6f6f76" : "#d6d6da"
+                    color: dialog.effectiveStreamCopy ? theme.colors.textQuiet : theme.colors.textSecondary
                     font.pixelSize: 13
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -414,10 +414,10 @@ Rectangle {
                         implicitHeight: 16
                         anchors.verticalCenter: parent.verticalCenter
                         radius: Math.min(3, theme.radius)
-                        color: overwriteBox.checked ? theme.accent : "#2c2c2f"
+                        color: overwriteBox.checked ? theme.accent : theme.colors.control
                         border.width: overwriteBox.activeFocus ? 2 : 1
-                        border.color: overwriteBox.activeFocus ? "white"
-                            : overwriteBox.checked ? Qt.darker(theme.accent, 1.15) : "#4a4a50"
+                        border.color: overwriteBox.activeFocus ? theme.colors.text
+                            : overwriteBox.checked ? Qt.darker(theme.accent, 1.15) : theme.colors.border
                         Label {
                             anchors.centerIn: parent
                             visible: overwriteBox.checked
@@ -429,7 +429,7 @@ Rectangle {
                     }
                     contentItem: Label {
                         text: overwriteBox.text
-                        color: "#d6d6da"
+                        color: theme.colors.textSecondary
                         font.pixelSize: 12
                         verticalAlignment: Text.AlignVCenter
                         leftPadding: overwriteBox.indicator.width + overwriteBox.spacing

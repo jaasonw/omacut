@@ -57,5 +57,6 @@
         <file alias="ExportDialog.qml">ExportDialog.qml</file>
         <file alias="DialogButton.qml">DialogButton.qml</file>
         <file alias="DialogPanel.qml">DialogPanel.qml</file>
+        <file alias="omacut.png">../pkgbuild/omacut.png</file>
     </qresource>
 </RCC>

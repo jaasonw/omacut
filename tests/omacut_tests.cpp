@@ -2056,6 +2056,15 @@ void BackendTests::qmlSpaceChordsSetTheClipEdges() {
     QTRY_COMPARE_WITH_TIMEOUT(backend.timeline.clips(), (edit::Clips{{0, 7.0, 10.0}}), 3000);
     QTRY_COMPARE_WITH_TIMEOUT(player->property("pendingMs").toInt(), 9999, 3000);
     QCOMPARE(player->property("pendingPlay").toBool(), true);
+#ifdef Q_OS_MACOS
+    // Option+Space / Shift+Option+Space avoid Spotlight (Cmd+Space) on macOS.
+    editBar->setProperty("playheadSec", 2.0);
+    QTest::keyClick(window, Qt::Key_Space, Qt::AltModifier | Qt::ShiftModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.timeline.clips(), (edit::Clips{{0, 7.0, 9.0}}), 3000);
+    editBar->setProperty("playheadSec", 1.0);
+    QTest::keyClick(window, Qt::Key_Space, Qt::AltModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.timeline.clips(), (edit::Clips{{0, 8.0, 9.0}}), 3000);
+#endif
 }
 
 void BackendTests::qmlKeysSplitAndRemoveClips() {

@@ -10,7 +10,7 @@ import QtQuick.Controls
 Rectangle {
     id: dialog
     anchors.fill: parent
-    color: "#cc000000"
+    color: theme.colors.scrim
     // Right-to-left languages read the buttons, and the arrows, the other way.
     LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
@@ -51,14 +51,14 @@ Rectangle {
 
             Label {
                 text: dialog.title
-                color: "white"
+                color: theme.colors.text
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
             Label {
                 width: Math.min(implicitWidth, dialog.width - 160)
                 text: dialog.message
-                color: "#d6d6da"
+                color: theme.colors.textSecondary
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
                 bottomPadding: 12

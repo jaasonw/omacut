@@ -85,7 +85,7 @@ Item {
     readonly property real windowEnd: zoomed ? viewEndSec : trimming ? videoEnd(area.frozen[area.frozen.length - 1]) : footageEnd
     readonly property real windowLen: Math.max(windowEnd - windowStart, 0.001)
     readonly property real pxPerSec: width / windowLen
-    readonly property color trackColor: "#1c1c1e"
+    readonly property color trackColor: theme.colors.surface
     // Frames are decoded at twice the strip's height, for sharpness on HiDPI.
     readonly property int thumbHeight: 140
 
@@ -456,7 +456,7 @@ Item {
                                         ? (root.clips.length > 1 ? qsTr("Double-click to split · hold to move") : qsTr("Double-click to split")) : ""
         visible: root.enabled && (dragging || (area.mode === EditBar.Idle && area.containsMouse && !area.removeHovered && hint !== ""))
         width: label.implicitWidth + 20; height: dragging ? 32 : 26
-        radius: Math.min(4, theme.radius); color: "#2c2c2f"
+        radius: Math.min(4, theme.radius); color: theme.colors.control
         x: {
             var at = dragging ? root.positions[area.clipIndex] : null
             var anchor = dragging ? root.xForTime(area.leftEdge ? at.start : at.end) : area.mouseX
@@ -464,10 +464,10 @@ Item {
         }
         y: -height - 8
         Text {
-            id: label; anchors.centerIn: parent; color: "white"
+            id: label; anchors.centerIn: parent; color: theme.colors.text
             text: parent.dragging ? Format.fmt(area.activeTime) : parent.hint
             font.pixelSize: parent.dragging ? 15 : 12
-            font.family: parent.dragging ? "monospace" : Qt.application.font.family
+            font.family: parent.dragging ? theme.monoFamily : Qt.application.font.family
             font.weight: parent.dragging ? Font.DemiBold : Font.Normal
         }
     }

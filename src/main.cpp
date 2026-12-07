@@ -40,7 +40,7 @@ int main(int argc, char *argv[]) {
     // Associates the window with omacut.desktop so the compositor (Wayland app_id
     // = this name) and taskbars pick up our installed icon.
     app.setDesktopFileName("omacut");
-    app.setWindowIcon(QIcon::fromTheme("omacut"));
+    app.setWindowIcon(QIcon::fromTheme("omacut", QIcon(":/omacut.png")));
 
     // Modern, themeable controls (the same family Quickshell builds on).
     QQuickStyle::setStyle("Material");

@@ -4,7 +4,11 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QJsonDocument>
+#include <QPalette>
+#include <QStyleHints>
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -47,7 +51,49 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     connect(&m_roundingPoll, &QTimer::timeout, this, &Theme::refreshRounding);
     if (!m_hyprctl.isEmpty())
         m_roundingPoll.start();
+
+#ifdef Q_OS_MACOS
+    m_native = directory.isEmpty();
+#endif
+    if (m_native) {
+        // About a macOS window's corner, which the app can't read.
+        m_radius = 10;
+        // A palette change carries both an accent and a light/dark switch.
+        qApp->installEventFilter(this);
+    }
     reload();
+}
+
+bool Theme::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == qApp && event->type() == QEvent::ApplicationPaletteChange)
+        m_debounce.start();
+    return QObject::eventFilter(watched, event);
+}
+
+QString Theme::monoFamily() const {
+    return m_native ? QFontDatabase::systemFont(QFontDatabase::FixedFont).family() : QStringLiteral("monospace");
+}
+
+// Dark is the Omarchy look; light only appears on macOS. The video stage and
+// what is drawn over filmstrip frames stay dark in both, so they aren't here.
+QVariantMap Theme::colorsFor(bool light) {
+    const auto pick = [light](const char *dark, const char *bright) {
+        return QString::fromLatin1(light ? bright : dark);
+    };
+    return {
+        {"window", pick("#0e0e10", "#ececee")},
+        {"surface", pick("#1c1c1e", "#ffffff")},
+        {"control", pick("#2c2c2f", "#dcdce0")},
+        {"controlHover", pick("#35353a", "#d0d0d5")},
+        {"controlDown", pick("#3c3c40", "#c4c4ca")},
+        {"border", pick("#3a3a3e", "#c6c6cb")},
+        {"text", pick("white", "#1d1d1f")},
+        {"textSecondary", pick("#d6d6da", "#3c3c43")},
+        {"textTertiary", pick("#b8b8bc", "#5e5e64")},
+        {"textQuiet", pick("#7a7a80", "#86868b")},
+        {"scrim", pick("#cc000000", "#66000000")},
+        {"dropScrim", pick("#cc0e0e10", "#d9ececee")},
+    };
 }
 
 Theme::~Theme() {
@@ -134,9 +180,17 @@ void Theme::reload() {
         if (QFileInfo::exists(path))
             m_watcher.addPath(path);
 
-    const auto accent = readAccent(m_directory + "/theme/colors.toml");
-    if (accent != m_accent) {
+    const QString colorsFile = m_directory + "/theme/colors.toml";
+    const auto accent = m_native && !QFileInfo::exists(colorsFile)
+        ? QGuiApplication::palette().color(QPalette::Accent).name()
+        : readAccent(colorsFile);
+    const bool light = m_native && QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light;
+    if (accent != m_accent || light != m_light) {
         m_accent = accent;
+        if (light != m_light) {
+            m_light = light;
+            m_colors = colorsFor(light);
+        }
         emit changed();
     }
 }

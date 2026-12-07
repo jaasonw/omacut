@@ -27,7 +27,7 @@ Button {
     contentItem: Label {
         text: control.formattedText
         textFormat: Text.StyledText
-        color: control.primary ? theme.accentForeground : "white"
+        color: control.primary ? theme.accentForeground : theme.colors.text
         font.pixelSize: 13
         font.weight: Font.DemiBold
         horizontalAlignment: Text.AlignHCenter
@@ -39,10 +39,10 @@ Button {
         radius: Math.min(4, theme.radius)
         color: control.primary
             ? Qt.darker(theme.accent, control.down ? 1.2 : control.hovered ? 1.08 : 1)
-            : control.down ? "#3c3c40" : control.hovered ? "#35353a" : "#2c2c2f"
+            : control.down ? theme.colors.controlDown : control.hovered ? theme.colors.controlHover : theme.colors.control
         border.width: control.activeFocus ? 2 : 1
-        border.color: control.activeFocus ? "white"
-            : control.primary ? Qt.darker(theme.accent, 1.15) : "#3a3a3e"
+        border.color: control.activeFocus ? theme.colors.text
+            : control.primary ? Qt.darker(theme.accent, 1.15) : theme.colors.border
     }
     HoverHandler { cursorShape: Qt.PointingHandCursor }
     Shortcut {

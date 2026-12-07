@@ -33,6 +33,7 @@ ApplicationWindow {
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool isMac: Qt.platform.os === "osx"
 
     readonly property var timeline: backend.timeline
     // Quitting only warns about unexported edits. One clip spanning the whole
@@ -47,9 +48,9 @@ ApplicationWindow {
     readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || helpVisible || exportDialogVisible
     readonly property bool editing: hasVideo && timeline.duration > 0 && !overlayOpen && !backend.probing && !editBar.interacting
 
-    Material.theme: Material.Dark
+    Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: win.accent
-    color: "#0e0e10"
+    color: theme.colors.window
 
     function fileName(url) {
         var s = url.toString();
@@ -367,8 +368,9 @@ ApplicationWindow {
         onActivated: timeline.removeAt(editBar.playheadSec)
     }
 
+    // On macOS Qt maps Ctrl+Space to Cmd+Space (Spotlight), so bind Option+Space too.
     Shortcut {
-        sequence: "Ctrl+Space"
+        sequences: win.isMac ? ["Alt+Space", "Ctrl+Space"] : ["Ctrl+Space"]
         context: Qt.ApplicationShortcut
         autoRepeat: false
         enabled: win.editing
@@ -385,7 +387,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Ctrl+Shift+Space"
+        sequences: win.isMac ? ["Alt+Shift+Space", "Ctrl+Shift+Space"] : ["Ctrl+Shift+Space"]
         context: Qt.ApplicationShortcut
         autoRepeat: false
         enabled: win.editing
@@ -429,7 +431,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
+        sequences: win.isMac ? ["Ctrl+Shift+Z"] : ["Ctrl+Shift+Z", "Ctrl+Y"]
         context: Qt.ApplicationShortcut
         enabled: win.editing && timeline.canRedo
         onActivated: timeline.redo()
@@ -483,7 +485,7 @@ ApplicationWindow {
     // Off while a dialog is up, so the quit confirmation's own Q can answer:
     // two enabled shortcuts on one key are ambiguous and neither fires.
     Shortcut {
-        sequence: "Q"
+        sequences: win.isMac ? ["Q", "Ctrl+Q"] : ["Q"]
         context: Qt.ApplicationShortcut
         enabled: !win.overlayOpen
         onActivated: requestQuit()
@@ -762,8 +764,8 @@ ApplicationWindow {
         radius: 22
 
         property string iconName: "play"
-        property color iconColor: "white"
-        property color buttonColor: "#2c2c2f"
+        property color iconColor: theme.colors.text
+        property color buttonColor: theme.colors.control
         property string tipText: ""
         signal clicked()
 
@@ -911,7 +913,7 @@ ApplicationWindow {
                 text: win.noticeText
                 color: win.accent
                 font.pixelSize: 13
-                font.family: "monospace"
+                font.family: theme.monoFamily
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
             }
@@ -988,7 +990,7 @@ ApplicationWindow {
                     width: 26
                     height: 26
                     radius: 13
-                    color: muteHover.hovered ? "#2c2c2f" : "transparent"
+                    color: muteHover.hovered ? theme.colors.control : "transparent"
 
                     Canvas {
                         id: volumeIcon
@@ -997,13 +999,15 @@ ApplicationWindow {
                         height: 16
                         property bool isMuted: win.playbackMuted || win.playbackVolume <= 0
                         property real level: win.playbackVolume
+                        property color fgColor: isMuted ? theme.colors.textQuiet : theme.colors.textSecondary
                         onIsMutedChanged: requestPaint()
                         onLevelChanged: requestPaint()
+                        onFgColorChanged: requestPaint()
                         onPaint: {
                             var ctx = getContext("2d");
                             ctx.clearRect(0, 0, width, height);
-                            ctx.fillStyle = isMuted ? "#7a7a80" : "#d6d6da";
-                            ctx.strokeStyle = isMuted ? "#7a7a80" : "#d6d6da";
+                            ctx.fillStyle = fgColor;
+                            ctx.strokeStyle = fgColor;
                             ctx.lineWidth = 1.6;
                             ctx.lineCap = "round";
                             ctx.lineJoin = "round";
@@ -1073,7 +1077,7 @@ ApplicationWindow {
                         width: volumeSlider.availableWidth
                         height: 3
                         radius: 1.5
-                        color: "#3a3a3e"
+                        color: theme.colors.border
                         Rectangle {
                             width: volumeSlider.visualPosition * parent.width
                             height: parent.height
@@ -1087,7 +1091,7 @@ ApplicationWindow {
                         width: 11
                         height: 11
                         radius: 5.5
-                        color: volumeSlider.pressed ? "white" : "#e5e5ea"
+                        color: volumeSlider.pressed ? theme.colors.text : theme.colors.textSecondary
                     }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                 }
@@ -1095,9 +1099,9 @@ ApplicationWindow {
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
                     text: Math.round((win.playbackMuted ? 0 : win.playbackVolume) * 100) + "%"
-                    color: "#9898a0"
+                    color: theme.colors.textTertiary
                     font.pixelSize: 11
-                    font.family: "monospace"
+                    font.family: theme.monoFamily
                     width: 32
                 }
 
@@ -1109,7 +1113,7 @@ ApplicationWindow {
                     width: speedRow.implicitWidth + 2
                     height: 22
                     radius: Math.min(4, theme.radius)
-                    color: "#3a3a3e"
+                    color: theme.colors.border
                     clip: true
 
                     Row {
@@ -1132,7 +1136,7 @@ ApplicationWindow {
                                 bottomLeftRadius: topLeftRadius
                                 topRightRadius: isLast ? Math.max(0, speedBar.radius - 1) : 0
                                 bottomRightRadius: topRightRadius
-                                color: active ? win.accent : (segHover.hovered ? "#35353a" : "#242427")
+                                color: active ? win.accent : (segHover.hovered ? theme.colors.controlHover : theme.colors.control)
 
                                 Rectangle {
                                     visible: speedSeg.index > 0 && !speedSeg.active && win.playbackSpeed !== win.playbackSpeeds[speedSeg.index - 1]
@@ -1140,16 +1144,16 @@ ApplicationWindow {
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
                                     width: 1
-                                    color: "#3a3a3e"
+                                    color: theme.colors.border
                                 }
 
                                 Label {
                                     id: speedSegLabel
                                     anchors.centerIn: parent
                                     text: speedSeg.modelData + "x"
-                                    color: speedSeg.active ? win.accentForeground : (segHover.hovered ? "white" : "#c8c8ce")
+                                    color: speedSeg.active ? win.accentForeground : (segHover.hovered ? theme.colors.text : theme.colors.textSecondary)
                                     font.pixelSize: 10
-                                    font.family: "monospace"
+                                    font.family: theme.monoFamily
                                     font.weight: speedSeg.active ? Font.DemiBold : Font.Normal
                                 }
 
@@ -1186,9 +1190,9 @@ ApplicationWindow {
                     // ffprobe's and ffmpeg's errors are shown as they are.
                     textFormat: Text.PlainText
                     text: win.statusText
-                    color: win.noticeText !== "" ? win.accent : "#b8b8bc"
+                    color: win.noticeText !== "" ? win.accent : theme.colors.textTertiary
                     font.pixelSize: 13
-                    font.family: "monospace"
+                    font.family: theme.monoFamily
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideMiddle
@@ -1202,9 +1206,9 @@ ApplicationWindow {
                     textFormat: Text.StyledText
                     text: Format.fmt(editBar.playheadSec) + " (" + Format.fmt(win.timeline.duration) + ")"
                         + (editBar.zoomed ? " · <font color=\"" + win.accent + "\">" + qsTr("zoomed") + "</font>" : "")
-                    color: "#d6d6da"
+                    color: theme.colors.textSecondary
                     font.pixelSize: 13
-                    font.family: "monospace"
+                    font.family: theme.monoFamily
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
@@ -1238,7 +1242,7 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.margins: 8
             visible: videoDropArea.containsDrag
-            color: "#cc0e0e10"
+            color: theme.colors.dropScrim
             border.color: win.accent
             border.width: 2
             radius: theme.radius
@@ -1261,12 +1265,12 @@ ApplicationWindow {
         width: 24
         height: 24
         radius: 12
-        color: helpHover.hovered ? "#2c2c2f" : "transparent"
+        color: helpHover.hovered ? theme.colors.control : "transparent"
 
         Text {
             anchors.centerIn: parent
             text: "?"
-            color: helpHover.hovered ? "white" : "#7a7a80"
+            color: helpHover.hovered ? theme.colors.text : theme.colors.textQuiet
             font.pixelSize: 14
             font.weight: Font.DemiBold
         }
@@ -1285,7 +1289,7 @@ ApplicationWindow {
         LayoutMirroring.childrenInherit: true
         visible: win.helpVisible
         anchors.fill: parent
-        color: "#cc000000"
+        color: theme.colors.scrim
 
         MouseArea {
             anchors.fill: parent
@@ -1300,11 +1304,11 @@ ApplicationWindow {
             Column {
                 id: helpColumn
                 anchors.centerIn: parent
-                spacing: 10
+                spacing: 8
 
                 Label {
                     text: qsTr("Keyboard shortcuts")
-                    color: "white"
+                    color: theme.colors.text
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
                     bottomPadding: 8
@@ -1315,21 +1319,24 @@ ApplicationWindow {
                         { keys: "Space", action: qsTr("Play / pause") },
                         { keys: "0–9", action: qsTr("Jump to 0%–90% of the edit") },
                         { keys: "← / →", action: qsTr("Move playhead 1s") },
-                        { keys: "Shift ← / →", action: qsTr("Move playhead 5s") },
-                        { keys: "Alt ← / →", action: qsTr("One frame; hold to move 0.2s") },
+                        { keys: win.isMac ? "⇧← / ⇧→" : "Shift ← / →", action: qsTr("Move playhead 5s") },
+                        { keys: win.isMac ? "⌥← / ⌥→" : "Alt ← / →", action: qsTr("One frame; hold to move 0.2s") },
+                        { keys: win.isMac ? "⌘← / ⌘→" : "Ctrl ← / →", action: "Previous / next keyframe" },
                         { keys: "[ / ]", action: qsTr("Previous / next clip edge") },
                         { keys: "S", action: qsTr("Split the clip at the playhead") },
-                        { keys: "X", action: qsTr("Remove the clip") },
-                        { keys: "Alt [ / ]", action: qsTr("Move the clip earlier / later") },
-                        { keys: "Ctrl Space", action: qsTr("Clip start to playhead") },
-                        { keys: "Ctrl Shift Space", action: qsTr("Clip end to playhead") },
-                        { keys: "Ctrl Z", action: qsTr("Undo (Ctrl Shift Z redo)") },
+                        { keys: win.isMac ? "X / ⌫" : "X / Del", action: qsTr("Remove the clip") },
+                        { keys: win.isMac ? "⌥[ / ⌥]" : "Alt [ / ]", action: qsTr("Move the clip earlier / later") },
+                        { keys: win.isMac ? "⌥Space" : "Ctrl Space", action: qsTr("Clip start to playhead") },
+                        { keys: win.isMac ? "⇧⌥Space" : "Ctrl Shift Space", action: qsTr("Clip end to playhead") },
+                        { keys: win.isMac ? "⌘Z" : "Ctrl Z", action: win.isMac ? qsTr("Undo (Ctrl Shift Z redo)").replace("Ctrl Shift Z", "⇧⌘Z") : qsTr("Undo (Ctrl Shift Z redo)") },
                         { keys: "Z", action: qsTr("Zoom to the clip") },
+                        { keys: "M", action: "Mute / unmute" },
+                        { keys: "- / +", action: "Slower / faster playback" },
                         { keys: "F", action: qsTr("Save the playhead frame as a PNG") },
-                        { keys: "Ctrl O", action: qsTr("Open a video") },
-                        { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },
-                        { keys: "Ctrl S", action: qsTr("Export") },
-                        { keys: "Q", action: qsTr("Quit") },
+                        { keys: win.isMac ? "⌘O" : "Ctrl O", action: qsTr("Open a video") },
+                        { keys: win.isMac ? "⇧⌘O" : "Ctrl Shift O", action: qsTr("Add a video after this clip") },
+                        { keys: win.isMac ? "⌘S" : "Ctrl S", action: qsTr("Export") },
+                        { keys: win.isMac ? "⌘Q / Q" : "Q", action: qsTr("Quit") },
                         { keys: "?", action: qsTr("Show these shortcuts") }
                     ]
                     delegate: Row {
@@ -1340,11 +1347,11 @@ ApplicationWindow {
                             text: modelData.keys
                             color: win.accent
                             font.pixelSize: 13
-                            font.family: "monospace"
+                            font.family: theme.monoFamily
                         }
                         Label {
                             text: modelData.action
-                            color: "#d6d6da"
+                            color: theme.colors.textSecondary
                             font.pixelSize: 13
                         }
                     }

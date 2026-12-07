@@ -28,6 +28,10 @@ else()
     ${CMAKE_SOURCE_DIR}/src/winfilepicker.cpp
     ${CMAKE_SOURCE_DIR}/src/winfilepicker.h)
 endif()
+if(NOT APPLE)
+  list(REMOVE_ITEM omacut_sources
+    ${CMAKE_SOURCE_DIR}/src/macfilepicker.h)
+endif()
 add_library(omacut_core STATIC ${omacut_sources})
 target_include_directories(omacut_core PUBLIC src)
 target_link_libraries(omacut_core PUBLIC
@@ -38,6 +42,13 @@ else()
   target_link_libraries(omacut_core PUBLIC Qt6::DBus)
 endif()
 target_compile_options(omacut_core PUBLIC -Wall -Wextra)
+
+if(APPLE)
+  enable_language(OBJCXX)
+  target_sources(omacut_core PRIVATE src/macfilepicker.mm)
+  set_source_files_properties(src/macfilepicker.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+  target_link_libraries(omacut_core PUBLIC "-framework AppKit" "-framework UniformTypeIdentifiers")
+endif()
 
 add_executable(omacut src/main.cpp src/resources.qrc)
 target_link_libraries(omacut PRIVATE omacut_core)
