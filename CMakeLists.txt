@@ -42,6 +42,7 @@ target_compile_options(omacut_core PUBLIC -Wall -Wextra)
 add_executable(omacut src/main.cpp src/resources.qrc)
 target_link_libraries(omacut PRIVATE omacut_core)
 if(WIN32)
+  target_sources(omacut PRIVATE pkgbuild/omacut.rc)
   set_target_properties(omacut PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 
