@@ -23,7 +23,7 @@ ApplicationWindow {
     property bool playbackMuted: false
     property real lastNonZeroVolume: 1.0
     property real playbackSpeed: 1.0
-    readonly property var playbackSpeeds: [0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
+    readonly property var playbackSpeeds: [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     property string noticeText: ""
     property bool helpVisible: false
     property bool quitConfirmVisible: false
@@ -121,10 +121,6 @@ ApplicationWindow {
         if (idx < 0)
             idx = playbackSpeeds.indexOf(1.0);
         win.playbackSpeed = playbackSpeeds[Math.max(0, Math.min(playbackSpeeds.length - 1, idx + delta))];
-    }
-    function cyclePlaybackSpeed() {
-        var idx = playbackSpeeds.indexOf(win.playbackSpeed);
-        win.playbackSpeed = playbackSpeeds[(idx + 1) % playbackSpeeds.length];
     }
     function togglePlay() {
         if (!win.hasVideo || timeline.duration <= 0)
@@ -982,6 +978,7 @@ ApplicationWindow {
             Layout.preferredHeight: 26
 
             Row {
+                id: leftControls
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
@@ -1106,60 +1103,113 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    id: speedBtn
+                    id: speedBar
+                    LayoutMirroring.enabled: false
+                    LayoutMirroring.childrenInherit: true
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 38
-                    height: 20
+                    width: speedRow.implicitWidth + 2
+                    height: 22
                     radius: Math.min(4, theme.radius)
-                    color: speedHover.hovered ? "#35353a" : "#242427"
-                    border.width: 1
-                    border.color: win.playbackSpeed !== 1.0 ? win.accent : "#3a3a3e"
+                    color: "#3a3a3e"
+                    clip: true
 
-                    Label {
+                    Row {
+                        id: speedRow
                         anchors.centerIn: parent
-                        text: win.playbackSpeed + "x"
-                        color: win.playbackSpeed !== 1.0 ? win.accent : "#d6d6da"
-                        font.pixelSize: 11
-                        font.family: "monospace"
+                        spacing: 0
+
+                        Repeater {
+                            model: win.playbackSpeeds
+                            Rectangle {
+                                id: speedSeg
+                                required property real modelData
+                                required property int index
+                                readonly property bool active: win.playbackSpeed === modelData
+                                readonly property bool isFirst: index === 0
+                                readonly property bool isLast: index === win.playbackSpeeds.length - 1
+                                width: speedSegLabel.implicitWidth + 8
+                                height: 20
+                                topLeftRadius: isFirst ? Math.max(0, speedBar.radius - 1) : 0
+                                bottomLeftRadius: topLeftRadius
+                                topRightRadius: isLast ? Math.max(0, speedBar.radius - 1) : 0
+                                bottomRightRadius: topRightRadius
+                                color: active ? win.accent : (segHover.hovered ? "#35353a" : "#242427")
+
+                                Rectangle {
+                                    visible: speedSeg.index > 0 && !speedSeg.active && win.playbackSpeed !== win.playbackSpeeds[speedSeg.index - 1]
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: 1
+                                    color: "#3a3a3e"
+                                }
+
+                                Label {
+                                    id: speedSegLabel
+                                    anchors.centerIn: parent
+                                    text: speedSeg.modelData + "x"
+                                    color: speedSeg.active ? win.accentForeground : (segHover.hovered ? "white" : "#c8c8ce")
+                                    font.pixelSize: 10
+                                    font.family: "monospace"
+                                    font.weight: speedSeg.active ? Font.DemiBold : Font.Normal
+                                }
+
+                                HoverHandler {
+                                    id: segHover
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+                                TapHandler { onTapped: win.playbackSpeed = speedSeg.modelData }
+                                ToolTip.visible: segHover.hovered
+                                ToolTip.text: "Playback speed (- / +)"
+                            }
+                        }
                     }
-                    HoverHandler {
-                        id: speedHover
-                        cursorShape: Qt.PointingHandCursor
-                    }
-                    TapHandler { onTapped: win.cyclePlaybackSpeed() }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: win.playbackSpeed = 1.0
-                    }
-                    ToolTip.visible: speedHover.hovered
-                    ToolTip.text: "Playback speed (- / +, right-click to reset)"
                 }
             }
 
-            Label {
-                anchors.centerIn: parent
-                width: Math.max(0, parent.width - 380)
-                visible: win.statusText !== ""
-                // ffprobe's and ffmpeg's errors are shown as they are.
-                textFormat: Text.PlainText
-                text: win.statusText
-                color: win.noticeText !== "" ? win.accent : "#b8b8bc"
-                font.pixelSize: 13
-                font.family: "monospace"
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideMiddle
-            }
+            // Centered in the window when wide enough; otherwise stays clear of the left controls and corner ? button.
+            Item {
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                readonly property real leftBound: leftControls.width + 12
+                readonly property real rightBound: parent.width - 28
+                readonly property real avail: Math.max(0, rightBound - leftBound)
+                readonly property real idealW: Math.min(avail, Math.max(statusLabel.visible ? statusLabel.implicitWidth : 0, timeLabel.visible ? timeLabel.implicitWidth : 0))
+                anchors.leftMargin: Math.max(leftBound, Math.min((parent.width - idealW) / 2, rightBound - idealW))
+                width: idealW
 
-            Label {
-                anchors.centerIn: parent
-                visible: win.statusText === "" && timeline.duration > 0 && !editBar.trimming
-                textFormat: Text.StyledText
-                text: Format.fmt(editBar.playheadSec) + " (" + Format.fmt(win.timeline.duration) + ")"
-                    + (editBar.zoomed ? " · <font color=\"" + win.accent + "\">" + qsTr("zoomed") + "</font>" : "")
-                color: "#d6d6da"
-                font.pixelSize: 13
-                font.family: "monospace"
+                Label {
+                    id: statusLabel
+                    anchors.centerIn: parent
+                    width: parent.width
+                    visible: win.statusText !== ""
+                    // ffprobe's and ffmpeg's errors are shown as they are.
+                    textFormat: Text.PlainText
+                    text: win.statusText
+                    color: win.noticeText !== "" ? win.accent : "#b8b8bc"
+                    font.pixelSize: 13
+                    font.family: "monospace"
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideMiddle
+                }
+
+                Label {
+                    id: timeLabel
+                    anchors.centerIn: parent
+                    width: parent.width
+                    visible: win.statusText === "" && timeline.duration > 0 && !editBar.trimming
+                    textFormat: Text.StyledText
+                    text: Format.fmt(editBar.playheadSec) + " (" + Format.fmt(win.timeline.duration) + ")"
+                        + (editBar.zoomed ? " · <font color=\"" + win.accent + "\">" + qsTr("zoomed") + "</font>" : "")
+                    color: "#d6d6da"
+                    font.pixelSize: 13
+                    font.family: "monospace"
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
             }
         }
     }

@@ -219,7 +219,7 @@ Item {
         topLeftRadius: leading ? root.frameRadius : 0; bottomLeftRadius: topLeftRadius
         topRightRadius: leading ? 0 : root.frameRadius; bottomRightRadius: topRightRadius
         color: root.accent
-        Rectangle { anchors.centerIn: parent; width: 2; height: 16; radius: 1; color: root.trackColor }
+        Rectangle { anchors.centerIn: parent; width: 2; height: 16; radius: 1; color: root.accentForeground }
     }
 
     // Frames on the step ladder from film.from to film.to, each at its source
@@ -267,6 +267,16 @@ Item {
                 y: root.frameW; height: root.height - 2 * root.frameW
                 clip: true
                 Film { anchors.fill: parent; film: root.filmOf(runItem.run.source, runItem.run.origin, 0, runItem.run.end - runItem.run.origin); offsetX: runItem.x }
+                // Edge-weighted shade keeps light footage readable behind the top ticks and bottom waveform.
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "#8c000000" }
+                        GradientStop { position: 0.25; color: "#2e000000" }
+                        GradientStop { position: 0.55; color: "#33000000" }
+                        GradientStop { position: 1.0; color: "#b3000000" }
+                    }
+                }
                 Canvas {
                     id: waveformCanvas
                     anchors.left: parent.left
@@ -292,17 +302,22 @@ Item {
                         ctx.clearRect(0, 0, width, height)
                         if (!peaks.length || width <= 0 || height <= 0)
                             return
-                        ctx.fillStyle = "rgba(255, 255, 255, 0.34)"
                         var originX = root.xForTime(runItem.run.origin) - runItem.x
                         var step = 2
+                        var bars = []
                         for (var px = 0; px < width; px += step) {
                             var t = (px - originX) / root.pxPerSec
                             if (t < 0 || t > sourceDuration)
                                 continue
                             var idx = Math.min(peaks.length - 1, Math.floor((t / sourceDuration) * peaks.length))
-                            var barH = Math.max(1, Math.round(peaks[idx] * (height - 2)))
-                            ctx.fillRect(px, height - barH, step - 1, barH)
+                            bars.push(px, Math.max(1, Math.round(peaks[idx] * (height - 2))))
                         }
+                        ctx.fillStyle = "rgba(0, 0, 0, 0.62)"
+                        for (var i = 0; i < bars.length; i += 2)
+                            ctx.fillRect(bars[i] - 1, height - bars[i + 1] - 1, step + 1, bars[i + 1] + 1)
+                        ctx.fillStyle = "rgba(255, 255, 255, 0.84)"
+                        for (var j = 0; j < bars.length; j += 2)
+                            ctx.fillRect(bars[j], height - bars[j + 1], step - 1, bars[j + 1])
                     }
                 }
                 Canvas {
@@ -326,17 +341,23 @@ Item {
                         ctx.clearRect(0, 0, width, height)
                         if (!keys.length || width <= 0)
                             return
-                        ctx.fillStyle = "rgba(255, 255, 255, 0.72)"
                         var originX = root.xForTime(runItem.run.origin) - runItem.x
+                        var xs = []
                         var lastX = -10
                         for (var i = 0; i < keys.length; ++i) {
                             var px = Math.round(originX + keys[i] * root.pxPerSec)
                             if (px < 0) continue
                             if (px > width) break
                             if (px - lastX < 4) continue
-                            ctx.fillRect(px, 0, 1, 6)
+                            xs.push(px)
                             lastX = px
                         }
+                        ctx.fillStyle = "rgba(0, 0, 0, 0.78)"
+                        for (var j = 0; j < xs.length; ++j)
+                            ctx.fillRect(xs[j] - 1, 0, 3, 8)
+                        ctx.fillStyle = "rgba(255, 255, 255, 0.95)"
+                        for (var k = 0; k < xs.length; ++k)
+                            ctx.fillRect(xs[k], 0, 1, 7)
                     }
                 }
             }
@@ -400,8 +421,8 @@ Item {
         }
 
         // The playhead, held between the handles of the clip it's in so it
-        // never hides under one.
-        Rectangle {
+        // never hides under one. Dark casing keeps it sharp on light frames.
+        Item {
             visible: root.durationSec > 0 && area.mode !== EditBar.Move
                 && root.trackTime(root.playheadSec) >= root.windowStart && root.trackTime(root.playheadSec) <= root.windowEnd
             x: {
@@ -421,7 +442,9 @@ Item {
                 return Math.max(0, Math.min(root.width - width, px))
             }
             y: track.y
-            width: 2; height: track.height; color: "white"
+            width: 2; height: track.height
+            Rectangle { x: -1; width: 4; height: parent.height; color: "#cc000000" }
+            Rectangle { anchors.fill: parent; color: "white" }
         }
     }
 
