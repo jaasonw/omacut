@@ -32,6 +32,7 @@ VideoInfo probe(const QString &path);
 // Sorted presentation timestamps, relative to the video start. Empty on failure.
 QList<double> frameTimes(const QString &path, double start);
 QList<double> keyframes(const QString &path, double start);
+QList<double> waveformPeaks(const QString &path, int buckets = 400);
 
 // Grab a single frame at `time` seconds, scaled to `height` px.
 // Returns a null QImage on failure. If `stopRequested` is set and starts

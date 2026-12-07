@@ -268,6 +268,44 @@ Item {
                 clip: true
                 Film { anchors.fill: parent; film: root.filmOf(runItem.run.source, runItem.run.origin, 0, runItem.run.end - runItem.run.origin); offsetX: runItem.x }
                 Canvas {
+                    id: waveformCanvas
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: Math.round(parent.height * 0.45)
+                    readonly property var peaks: {
+                        var v = backend.videos[runItem.run.source]
+                        return v && v.waveform ? v.waveform : []
+                    }
+                    visible: peaks.length > 0
+                    readonly property real sourceDuration: Math.max(0.001, runItem.run.end - runItem.run.origin)
+                    readonly property real spanStart: root.windowStart
+                    readonly property real spanEnd: root.windowEnd
+                    readonly property real scale: root.pxPerSec
+                    onPeaksChanged: requestPaint()
+                    onSpanStartChanged: requestPaint()
+                    onSpanEndChanged: requestPaint()
+                    onScaleChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        if (!peaks.length || width <= 0 || height <= 0)
+                            return
+                        ctx.fillStyle = "rgba(255, 255, 255, 0.34)"
+                        var originX = root.xForTime(runItem.run.origin) - runItem.x
+                        var step = 2
+                        for (var px = 0; px < width; px += step) {
+                            var t = (px - originX) / root.pxPerSec
+                            if (t < 0 || t > sourceDuration)
+                                continue
+                            var idx = Math.min(peaks.length - 1, Math.floor((t / sourceDuration) * peaks.length))
+                            var barH = Math.max(1, Math.round(peaks[idx] * (height - 2)))
+                            ctx.fillRect(px, height - barH, step - 1, barH)
+                        }
+                    }
+                }
+                Canvas {
                     id: keyframeTicks
                     anchors.fill: parent
                     readonly property var keys: {

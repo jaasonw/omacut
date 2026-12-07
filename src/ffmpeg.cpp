@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <mutex>
 
 #include <QByteArrayView>
@@ -319,6 +321,55 @@ QList<double> keyframes(const QString &path, double start) {
     std::sort(times.begin(), times.end());
     times.erase(std::unique(times.begin(), times.end()), times.end());
     return times;
+}
+
+QList<double> waveformPeaks(const QString &path, int buckets) {
+    if (buckets <= 0)
+        return {};
+    const QString ffmpegBin = toolPath("ffmpeg");
+    if (ffmpegBin.isEmpty())
+        return {};
+
+    QProcess proc;
+    proc.start(ffmpegBin, {
+        "-v", "error",
+        "-i", path,
+        "-vn", "-ac", "1", "-ar", "2000",
+        "-f", "s16le", "pipe:1",
+    });
+    if (!proc.waitForFinished(kProbeTimeoutMs)) {
+        proc.kill();
+        proc.waitForFinished(1000);
+        return {};
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0)
+        return {};
+
+    const QByteArray raw = proc.readAllStandardOutput();
+    const qsizetype sampleCount = raw.size() / 2;
+    if (sampleCount <= 0)
+        return {};
+
+    const int count = static_cast<int>(qMin<qsizetype>(buckets, sampleCount));
+    QList<double> peaks(count, 0.0);
+    double maxPeak = 0.0;
+    const char *bytes = raw.constData();
+    for (qsizetype i = 0; i < sampleCount; ++i) {
+        int16_t sample = 0;
+        std::memcpy(&sample, bytes + i * 2, sizeof(sample));
+        const double mag = std::abs(static_cast<double>(sample));
+        const int bucket = static_cast<int>((i * count) / sampleCount);
+        if (mag > peaks[bucket]) {
+            peaks[bucket] = mag;
+            if (mag > maxPeak)
+                maxPeak = mag;
+        }
+    }
+    if (maxPeak > 0.0) {
+        for (double &p : peaks)
+            p /= maxPeak;
+    }
+    return peaks;
 }
 
 QStringList shownFrameArgs(const QString &path, double pts) {

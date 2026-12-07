@@ -197,9 +197,14 @@ QVariantList Backend::videoList() const {
         keys.reserve(video.keyframes.size());
         for (const double k : video.keyframes)
             keys.append(k);
+        QVariantList wave;
+        wave.reserve(video.waveform.size());
+        for (const double p : video.waveform)
+            wave.append(p);
         result.append(QVariantMap{{QStringLiteral("url"), video.url},
                                   {QStringLiteral("thumbKey"), video.thumbKey},
-                                  {QStringLiteral("keyframes"), keys}});
+                                  {QStringLiteral("keyframes"), keys},
+                                  {QStringLiteral("waveform"), wave}});
     }
     return result;
 }
@@ -265,6 +270,7 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
             emit videosChanged();
             emit infoChanged();
             loadKeyframesAsync(0);
+            loadWaveformAsync(0);
         } else {
             // A chained batch add lands after the clip the previous batch
             // member landed on, so retarget the rest of the batch at it.
@@ -273,6 +279,7 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
             emit videosChanged();
             m_timeline.addSource(video.info.duration, pending.addAt);
             loadKeyframesAsync(m_videos.size() - 1);
+            loadWaveformAsync(m_videos.size() - 1);
             if (pending.chain) {
                 const double start = m_timeline.clipStart(inserted);
                 for (PendingVideo &queued : m_probeQueue) {
@@ -487,6 +494,25 @@ void Backend::loadKeyframesAsync(int source) {
             if (!guard->m_videos[source].keyframes.isEmpty())
                 return;
             guard->m_videos[source].keyframes = keys;
+            emit guard->videosChanged();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::loadWaveformAsync(int source) {
+    if (source < 0 || source >= m_videos.size() || !m_videos[source].info.audio)
+        return;
+    const QPointer<Backend> guard(this);
+    const QString path = m_videos[source].info.path;
+    const int thumbKey = m_videos[source].thumbKey;
+    QThreadPool::globalInstance()->start([guard, source, path, thumbKey] {
+        const auto peaks = ffmpeg::waveformPeaks(path);
+        if (peaks.isEmpty())
+            return;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [guard, source, thumbKey, peaks] {
+            if (!guard || guard->m_videos.value(source).thumbKey != thumbKey)
+                return;
+            guard->m_videos[source].waveform = peaks;
             emit guard->videosChanged();
         }, Qt::QueuedConnection);
     });

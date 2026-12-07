@@ -383,6 +383,7 @@ private slots:
     void exportClipCanReplaceSourceFile();
     void exportWithOverwriteSkipsFilePicker();
     void keyframeStepJumpsBetweenIFrames();
+    void waveformPeaksExtractAudioAmplitude();
     void exportOverASourceStartsOverFromTheSavedFile();
     void exportZeroLengthClipFails();
     void exportRefusesRewrittenPathOverExistingFile();
@@ -1477,6 +1478,22 @@ void BackendTests::keyframeStepJumpsBetweenIFrames() {
     QTRY_COMPARE_WITH_TIMEOUT(stepSpy.count(), 3, 5000);
     QVERIFY2(qAbs(stepSpy.last().at(1).toDouble() - 0.0) < 0.05,
              qPrintable(stepSpy.last().at(1).toString()));
+}
+
+void BackendTests::waveformPeaksExtractAudioAmplitude() {
+    const QString withAudio = makeVideo(QStringLiteral("wave-audio.mp4"), 2.0, true);
+    const QString silent = makeVideo(QStringLiteral("wave-silent.mp4"), 1.0, false);
+    QVERIFY(!withAudio.isEmpty() && !silent.isEmpty());
+
+    const QList<double> peaks = ffmpeg::waveformPeaks(withAudio, 64);
+    QCOMPARE(peaks.size(), 64);
+    double maxVal = 0.0;
+    for (const double p : peaks) {
+        QVERIFY(p >= 0.0 && p <= 1.0);
+        maxVal = qMax(maxVal, p);
+    }
+    QVERIFY(maxVal > 0.9);
+    QVERIFY(ffmpeg::waveformPeaks(silent, 64).isEmpty());
 }
 
 void BackendTests::exportOverASourceStartsOverFromTheSavedFile() {

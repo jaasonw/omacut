@@ -121,6 +121,7 @@ private:
         int thumbKey = 0;
         QList<double> frameTimes;
         QList<double> keyframes;
+        QList<double> waveform;
     };
     // Whether url is an absolute local file ffprobe can safely be handed,
     // putting its path in path; if not, says why with a loadError.
@@ -139,6 +140,7 @@ private:
     void enqueueVideo(const PendingVideo &pending);
     void startNextProbe();
     void loadKeyframesAsync(int source);
+    void loadWaveformAsync(int source);
     // Applies a finished probe on the UI thread, then starts the next one.
     void applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &info);
     // One step of saving a frame: runs program, then done with its output.
