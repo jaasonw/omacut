@@ -867,13 +867,12 @@ ApplicationWindow {
                 }
             }
 
-            // Only the empty state opens on a preview click: with a video
-            // loaded, a stray click must not reach the file picker at all.
+            // Empty state opens a file; with a video loaded, clicking toggles playback.
             MouseArea {
                 anchors.fill: parent
-                enabled: !win.hasVideo
+                enabled: !win.hasVideo || (timeline.duration > 0 && !win.overlayOpen && !backend.probing)
                 cursorShape: Qt.PointingHandCursor
-                onClicked: openVideo()
+                onClicked: win.hasVideo ? togglePlay() : openVideo()
             }
 
             Button {
