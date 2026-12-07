@@ -20,6 +20,8 @@ struct VideoInfo {
     int width = 0;
     int height = 0;
     bool audio = false;
+    QString videoCodec;
+    QString audioCodec;
     bool ok = false;
     QString error;
 };
@@ -63,6 +65,18 @@ struct Segment {
     double end = 0.0;
     bool audio = false;
 };
+
+// Whether segments from a single video can be stream-copied into MP4 without
+// re-encoding (Original quality, single source, even sides, MP4-safe codecs).
+bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source, int scaleHeight = 0);
+
+// FFmpeg concat demuxer script for multi-segment stream-copy cuts.
+QString concatList(const QList<Segment> &segments);
+
+// Build lossless stream-copy ffmpeg arguments (-c copy) for single-source cuts.
+// Multiple segments require concatListPath from concatList().
+QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
+                     const QString &concatListPath = {});
 
 // Build the ffmpeg argument list that writes the segments, back to back, to
 // dst. Cuts are frame-accurate and re-encoded with libx264/aac. Segments from

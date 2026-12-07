@@ -122,8 +122,12 @@ void Translator::reload() {
     // first pick creates it, and maybe its directory; watch the nearest
     // existing directory too and re-arm every time.
     QString directory = QFileInfo(m_languageFile).absolutePath();
-    while (!QFileInfo::exists(directory) && directory != "/")
-        directory = QFileInfo(directory).absolutePath();
+    while (!QFileInfo::exists(directory)) {
+        const QString parent = QFileInfo(directory).absolutePath();
+        if (parent == directory)
+            break;
+        directory = parent;
+    }
     m_watcher.addPath(directory);
     if (QFileInfo::exists(m_languageFile))
         m_watcher.addPath(m_languageFile);

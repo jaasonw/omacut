@@ -18,7 +18,15 @@
 #include <utility>
 
 #include "filepicker.h"
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include "winfilepicker.h"
+#else
 #include "portalfilepicker.h"
+#endif
 #include "thumbprovider.h"
 
 namespace {
@@ -33,10 +41,24 @@ QString mp4PathFor(const QString &path) {
     return file.dir().filePath(baseName + QStringLiteral(".mp4"));
 }
 
-bool replaceWithTemp(const QString &tmpPath, const QString &outPath) {
+bool replaceWithTemp(const QString &tmpPath, const QString &outPath, bool *retryable = nullptr) {
+    if (retryable)
+        *retryable = false;
+#ifdef Q_OS_WIN
+    const std::wstring tmpWide = QDir::toNativeSeparators(tmpPath).toStdWString();
+    const std::wstring outWide = QDir::toNativeSeparators(outPath).toStdWString();
+    if (MoveFileExW(tmpWide.c_str(), outWide.c_str(), MOVEFILE_REPLACE_EXISTING) != 0)
+        return true;
+    if (retryable) {
+        const DWORD err = GetLastError();
+        *retryable = (err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED);
+    }
+    return false;
+#else
     const QByteArray tmpName = QFile::encodeName(tmpPath);
     const QByteArray outName = QFile::encodeName(outPath);
     return std::rename(tmpName.constData(), outName.constData()) == 0;
+#endif
 }
 
 // Rejects non-local schemes, relative paths (which ffprobe could read as
@@ -73,7 +95,11 @@ double resolveStepTarget(const QList<double> &times, const edit::Clip &clip,
 }
 
 Backend::Backend(ThumbProvider *provider, QObject *parent)
+#ifdef Q_OS_WIN
+    : Backend(provider, new WinFilePicker(), parent) {}
+#else
     : Backend(provider, new PortalFilePicker(), parent) {}
+#endif
 
 Backend::Backend(ThumbProvider *provider, FilePicker *filePicker, QObject *parent)
     : QObject(parent), m_provider(provider), m_filePicker(filePicker) {
@@ -95,6 +121,8 @@ Backend::~Backend() {
     // Quit mid-save: the ffmpeg writing it is gone now, so its file goes too.
     if (!m_framePart.isEmpty())
         QFile::remove(m_framePart);
+    if (!m_exportConcatList.isEmpty())
+        QFile::remove(m_exportConcatList);
 }
 
 void Backend::wireFilePicker() {
@@ -129,8 +157,13 @@ bool Backend::isVideoPath(const QString &path) const {
     if (target.isEmpty())
         return false;
     for (const Video &video : m_videos) {
+#ifdef Q_OS_WIN
+        if (QFileInfo(video.info.path).canonicalFilePath().compare(target, Qt::CaseInsensitive) == 0)
+            return true;
+#else
         if (QFileInfo(video.info.path).canonicalFilePath() == target)
             return true;
+#endif
     }
     return false;
 }
@@ -540,8 +573,37 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
     const QString tmpPath = outPath + QStringLiteral(".omacut-part.mp4");
     QFile::remove(tmpPath);
     const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
-    const QStringList args = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
+    const QStringList encodeArgs = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
 
+    QStringList primaryArgs = encodeArgs;
+    QStringList fallbackArgs;
+    if (ffmpeg::canStreamCopy(segments, frame, scaleHeight)) {
+        QString concatPath;
+        bool concatReady = true;
+        if (segments.size() > 1) {
+            concatPath = outPath + QStringLiteral(".omacut-concat.txt");
+            QFile listFile(concatPath);
+            if (listFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                listFile.write(ffmpeg::concatList(segments).toUtf8());
+                listFile.close();
+                m_exportConcatList = concatPath;
+            } else {
+                concatReady = false;
+            }
+        }
+        if (concatReady) {
+            primaryArgs = ffmpeg::copyArgs(segments, tmpPath, concatPath);
+            fallbackArgs = encodeArgs;
+        }
+    }
+
+    runExportProcess(ffmpegBin, primaryArgs, tmpPath, outPath, clipLen, clips, fallbackArgs);
+}
+
+void Backend::runExportProcess(const QString &ffmpegBin, const QStringList &args,
+                               const QString &tmpPath, const QString &outPath,
+                               double clipLen, const edit::Clips &clips,
+                               const QStringList &fallbackArgs) {
     auto *proc = new QProcess(this);
     auto completed = std::make_shared<bool>(false);
 
@@ -555,7 +617,13 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
                 while ((newline = progressBuf->indexOf('\n')) >= 0) {
                     const QByteArray line = progressBuf->left(newline).trimmed();
                     progressBuf->remove(0, newline + 1);
-                    if (*completed || !line.startsWith("out_time_us="))
+                    if (*completed)
+                        continue;
+                    if (line == "progress=end") {
+                        setStatus(tr("Exporting %1%").arg(100));
+                        continue;
+                    }
+                    if (!line.startsWith("out_time_us="))
                         continue;
                     bool ok = false;
                     const double outSecs = line.mid(line.indexOf('=') + 1).toLongLong(&ok) / 1e6;
@@ -567,46 +635,31 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
             });
 
     connect(proc, &QProcess::finished, this,
-            [this, proc, outPath, tmpPath, completed, clips](int code, QProcess::ExitStatus exitStatus) {
+            [this, proc, ffmpegBin, outPath, tmpPath, clipLen, completed, clips, fallbackArgs]
+            (int code, QProcess::ExitStatus exitStatus) {
                 if (*completed)
                     return;
                 *completed = true;
                 const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
                 proc->deleteLater();
+                if (!m_exportConcatList.isEmpty()) {
+                    QFile::remove(m_exportConcatList);
+                    m_exportConcatList.clear();
+                }
                 if (exitStatus != QProcess::NormalExit || code != 0) {
+                    // Stream copy can fail on quirky streams; fall back to full re-encode.
+                    if (!fallbackArgs.isEmpty()) {
+                        QFile::remove(tmpPath);
+                        setStatus(tr("Exporting %1%").arg(0));
+                        runExportProcess(ffmpegBin, fallbackArgs, tmpPath, outPath, clipLen, clips);
+                        return;
+                    }
                     failExport(tmpPath, err.isEmpty() ? tr("ffmpeg trim failed.") : err);
                     return;
                 }
-                if (!replaceWithTemp(tmpPath, outPath)) {
-                    failExport(tmpPath, tr("Could not write the exported file."));
-                    return;
-                }
-                setStatus(QString());
-                // Written over one of its own videos: the clips' times point
-                // into a file that's gone, so start over from what was saved.
-                // The reopen probes in the background; if it fails, the probe
-                // result says the saved file couldn't be reopened.
-                if (!isVideoPath(outPath)) {
-                    setBusy(false);
-                    m_timeline.markExported(clips);
-                    emit exportDone(outPath);
-                } else {
-                    // exportDone waits for the reopen probe to settle. Hand off
-                    // directly from exporting to probing so busy() never drops
-                    // to false in between.
-                    PendingVideo pending;
-                    pending.url = QUrl::fromLocalFile(outPath);
-                    pending.exportReload = true;
-                    if (checkedPath(pending.url, &pending.path)) {
-                        // Safe because exportClips() refuses while probing;
-                        // enqueueVideo() immediately starts the probe and emits busyChanged().
-                        m_busy = false;
-                        enqueueVideo(pending);
-                    } else {
-                        setBusy(false);
-                        emit exportDone(outPath);
-                    }
-                }
+                if (isVideoPath(outPath))
+                    emit aboutToOverwrite();
+                finishExportReplace(tmpPath, outPath, clips, 40);
             });
     connect(proc, &QProcess::errorOccurred, this,
             [this, proc, tmpPath, completed](QProcess::ProcessError error) {
@@ -615,9 +668,56 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
                 *completed = true;
                 const QString err = proc->errorString();
                 proc->deleteLater();
+                if (!m_exportConcatList.isEmpty()) {
+                    QFile::remove(m_exportConcatList);
+                    m_exportConcatList.clear();
+                }
                 failExport(tmpPath, err.isEmpty() ? tr("Could not start ffmpeg.") : err);
             });
     proc->start(ffmpegBin, args);
+}
+
+void Backend::finishExportReplace(const QString &tmpPath, const QString &outPath,
+                                  const edit::Clips &clips, int attemptsLeft) {
+    bool retryable = false;
+    if (!replaceWithTemp(tmpPath, outPath, &retryable)) {
+        // On Windows, QMediaPlayer closes its demuxer handle asynchronously
+        // after aboutToOverwrite() clears its source; retry briefly.
+        if (retryable && attemptsLeft > 0) {
+            QTimer::singleShot(50, this, [this, tmpPath, outPath, clips, attemptsLeft] {
+                finishExportReplace(tmpPath, outPath, clips, attemptsLeft - 1);
+            });
+            return;
+        }
+        failExport(tmpPath, tr("Could not write the exported file."));
+        return;
+    }
+    setStatus(QString());
+    // Written over one of its own videos: the clips' times point
+    // into a file that's gone, so start over from what was saved.
+    // The reopen probes in the background; if it fails, the probe
+    // result says the saved file couldn't be reopened.
+    if (!isVideoPath(outPath)) {
+        setBusy(false);
+        m_timeline.markExported(clips);
+        emit exportDone(outPath);
+    } else {
+        // exportDone waits for the reopen probe to settle. Hand off
+        // directly from exporting to probing so busy() never drops
+        // to false in between.
+        PendingVideo pending;
+        pending.url = QUrl::fromLocalFile(outPath);
+        pending.exportReload = true;
+        if (checkedPath(pending.url, &pending.path)) {
+            // Safe because exportClips() refuses while probing;
+            // enqueueVideo() immediately starts the probe and emits busyChanged().
+            m_busy = false;
+            enqueueVideo(pending);
+        } else {
+            setBusy(false);
+            emit exportDone(outPath);
+        }
+    }
 }
 
 void Backend::failExport(const QString &tmpPath, const QString &message) {

@@ -1132,10 +1132,21 @@ ApplicationWindow {
             if (win.hasVideo)
                 player.show(0, 0, false);
         }
+        function onAboutToOverwrite() {
+            primeFallback.stop();
+            player.priming = false;
+            player.wasPlaying = false;
+            player.lateEofResumeMs = -1;
+            player.pendingMs = -1;
+            player.stop();
+            player.source = "";
+        }
         function onExportDone(path) {
             win.showNotice(qsTr("Saved %1").arg(path));
         }
         function onExportFailed(message) {
+            if (win.hasVideo && player.source.toString() === "")
+                win.seekTo(editBar.playheadSec);
             win.showNotice(qsTr("Export failed: %1").arg(message));
         }
         function onFrameSaved(path) {

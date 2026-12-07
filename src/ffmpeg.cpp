@@ -144,10 +144,14 @@ VideoInfo probe(const QString &path) {
         const QString type = candidate.value("codec_type").toString();
         // Skip embedded cover art, which ffprobe lists as a single-frame video stream.
         if (type == "video" && stream.isEmpty()
-                && candidate.value("disposition").toObject().value("attached_pic").toInt() != 1)
+                && candidate.value("disposition").toObject().value("attached_pic").toInt() != 1) {
             stream = candidate;
-        else if (type == "audio")
+            info.videoCodec = candidate.value("codec_name").toString();
+        } else if (type == "audio") {
+            if (!info.audio)
+                info.audioCodec = candidate.value("codec_name").toString();
             info.audio = true;
+        }
     }
     if (stream.isEmpty()) {
         info.error = QCoreApplication::translate("ffmpeg", "No video stream found in this file.");
@@ -349,6 +353,64 @@ QStringList frameArgs(const QString &path, double frameTime, double keyframeTime
         "-vf", "scale=round(iw*sar):ih,setsar=1",
         pngPath,
     };
+}
+
+bool canStreamCopy(const QList<Segment> &segments, const VideoInfo &source, int scaleHeight) {
+    if (scaleHeight != 0 || segments.isEmpty())
+        return false;
+    if (source.width <= 0 || source.height <= 0 || (source.width & 1) != 0 || (source.height & 1) != 0)
+        return false;
+    for (const Segment &segment : segments) {
+        if (segment.path != segments.first().path)
+            return false;
+    }
+
+    auto in = [](const QString &value, std::initializer_list<const char *> allowed) {
+        for (const char *name : allowed) {
+            if (value == QLatin1String(name))
+                return true;
+        }
+        return false;
+    };
+    if (!in(source.videoCodec, {"h264", "hevc", "av1", "mpeg4"}))
+        return false;
+    if (source.audio && !in(source.audioCodec, {"aac", "mp3", "ac3", "eac3", "opus", "alac"}))
+        return false;
+    return true;
+}
+
+QString concatList(const QList<Segment> &segments) {
+    QString out;
+    for (const Segment &segment : segments) {
+        QString escaped = segment.path;
+        escaped.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        escaped.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+        out += QStringLiteral("file '%1'\ninpoint %2\noutpoint %3\n")
+                   .arg(escaped)
+                   .arg(segment.start, 0, 'f', 3)
+                   .arg(segment.end, 0, 'f', 3);
+    }
+    return out;
+}
+
+QStringList copyArgs(const QList<Segment> &segments, const QString &dst,
+                     const QString &concatListPath) {
+    QStringList args = {"-y", "-loglevel", "error", "-progress", "pipe:1"};
+    const bool audio = !segments.isEmpty() && segments.first().audio;
+    if (segments.size() == 1) {
+        const Segment &segment = segments.first();
+        const QString length = QString::number(qMax(segment.end - segment.start, 0.0), 'f', 3);
+        args << "-ss" << QString::number(segment.start, 'f', 3)
+             << "-i" << segment.path
+             << "-t" << length;
+    } else {
+        args << "-f" << "concat" << "-safe" << "0" << "-i" << concatListPath;
+    }
+    args << "-map" << "0:V:0";
+    if (audio)
+        args << "-map" << "0:a:0";
+    args << "-c" << "copy" << "-movflags" << "+faststart" << dst;
+    return args;
 }
 
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,

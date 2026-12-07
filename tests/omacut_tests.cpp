@@ -1,9 +1,11 @@
 #include <QtTest>
 
+#ifndef Q_OS_WIN
 #include <QDBusConnection>
 #include <QDBusContext>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
+#endif
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -34,11 +36,14 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#ifndef Q_OS_WIN
 #include "portalfilepicker.h"
+#endif
 #include "theme.h"
 #include "thumbprovider.h"
 #include "translator.h"
 
+#ifndef Q_OS_WIN
 // A fake org.freedesktop.portal.Request: only Close() matters here.
 class FakePortalRequest : public QObject {
     Q_OBJECT
@@ -91,6 +96,7 @@ public slots:
         return QDBusObjectPath(currentPath);
     }
 };
+#endif
 
 class FakeFilePicker : public FilePicker {
     Q_OBJECT
@@ -208,6 +214,7 @@ signals:
     void statusChanged();
     void exportDone(const QString &path);
     void exportFailed(const QString &message);
+    void aboutToOverwrite();
     void frameStepped(double from, double to);
     void frameStepFailed(const QString &message);
     void frameSaved(const QString &path);
@@ -402,6 +409,7 @@ private slots:
     void trimArgsConcatenateTheRanges();
     void trimArgsFitDifferentVideosTogether();
     void trimArgsScaleTheShorterSide();
+    void copyArgsStreamCopyPureCuts();
     void exportHeightsNeverUpscale();
     void thumbnailPastTheLastFrameShowsTheLastOne();
     void themeAccentReadsOmarchyColors();
@@ -416,7 +424,9 @@ private slots:
     void qmlDialogsAnswerFromTheKeyboard();
     void qmlDialogsAnswerToABareLetter();
     void stubBackendMatchesTheRealOne();
+#ifndef Q_OS_WIN
     void portalPickerReplacesAnUnansweredRequest();
+#endif
 
 private:
     QUrl videoUrl() const { return QUrl::fromLocalFile(m_videoPath); }
@@ -1211,7 +1221,9 @@ QString BackendTests::makeVideo(const QString &name, double duration, bool audio
         args << QStringLiteral("-f") << QStringLiteral("lavfi")
              << QStringLiteral("-i") << QStringLiteral("sine=duration=%1").arg(duration)
              << QStringLiteral("-c:a") << QStringLiteral("aac");
-    args << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p") << QStringLiteral("-y") << path;
+    args << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
+         << QStringLiteral("-g") << QStringLiteral("1")
+         << QStringLiteral("-y") << path;
 
     QProcess proc;
     proc.start(QStandardPaths::findExecutable(QStringLiteral("ffmpeg")), args);
@@ -2948,6 +2960,41 @@ void BackendTests::trimArgsScaleTheShorterSide() {
                             "[joined]scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'[v]"));
 }
 
+void BackendTests::copyArgsStreamCopyPureCuts() {
+    ffmpeg::VideoInfo h264;
+    h264.path = QStringLiteral("in.mp4");
+    h264.width = 1920;
+    h264.height = 1080;
+    h264.audio = true;
+    h264.videoCodec = QStringLiteral("h264");
+    h264.audioCodec = QStringLiteral("aac");
+
+    const QList<ffmpeg::Segment> single = {{QStringLiteral("in.mp4"), 1.5, 4.0, true}};
+    QVERIFY(ffmpeg::canStreamCopy(single, h264, 0));
+    QVERIFY(!ffmpeg::canStreamCopy(single, h264, 720));
+    QVERIFY(!ffmpeg::canStreamCopy({{QStringLiteral("a.mp4"), 0.0, 1.0, true},
+                                    {QStringLiteral("b.mp4"), 0.0, 1.0, true}},
+                                   h264, 0));
+
+    ffmpeg::VideoInfo oddWebm = h264;
+    oddWebm.width = 33;
+    oddWebm.videoCodec = QStringLiteral("vp9");
+    QVERIFY(!ffmpeg::canStreamCopy(single, oddWebm, 0));
+
+    const QStringList singleArgs = ffmpeg::copyArgs(single, QStringLiteral("out.mp4"));
+    QVERIFY(singleArgs.contains(QStringLiteral("copy")));
+    QVERIFY(!singleArgs.contains(QStringLiteral("libx264")));
+    QVERIFY(singleArgs.contains(QStringLiteral("+faststart")));
+
+    const QList<ffmpeg::Segment> multi = {{QStringLiteral("in.mp4"), 0.0, 1.0, true},
+                                          {QStringLiteral("in.mp4"), 2.0, 3.0, true}};
+    QVERIFY(ffmpeg::canStreamCopy(multi, h264, 0));
+    const QStringList multiArgs = ffmpeg::copyArgs(multi, QStringLiteral("out.mp4"),
+                                                   QStringLiteral("list.txt"));
+    QVERIFY(multiArgs.contains(QStringLiteral("concat")));
+    QVERIFY(multiArgs.contains(QStringLiteral("copy")));
+}
+
 void BackendTests::exportHeightsNeverUpscale() {
     QCOMPARE(Backend::exportHeights(3840, 2160), (QList<int>{1080, 720}));
     // Portrait sources are judged by their shorter side too.
@@ -3425,7 +3472,7 @@ static bool dropUrls(QQuickWindow *window, const QList<QUrl> &urls) {
     QMimeData mime;
     mime.setUrls(urls);
     const QPointF point(window->width() / 2, window->height() / 3);
-    QDragEnterEvent enter(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragEnterEvent enter(point.toPoint(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &enter);
     if (!enter.isAccepted()) {
         QDragLeaveEvent leave;
@@ -3529,6 +3576,7 @@ void BackendTests::qmlDropTakesOnlyLocalFiles() {
     QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
 }
 
+#ifndef Q_OS_WIN
 void BackendTests::portalPickerReplacesAnUnansweredRequest() {
     // The picker talks to whatever DBUS_SESSION_BUS_ADDRESS named when this
     // process first touched the session bus, and by the time a test runs
@@ -3625,6 +3673,7 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
     QDBusConnection::sessionBus().unregisterService(
         QStringLiteral("org.freedesktop.portal.Desktop"));
 }
+#endif
 
 
 // ---------------------------------------------------------------------------

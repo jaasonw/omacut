@@ -14,6 +14,7 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+#ifdef Q_OS_LINUX
     // Qt's ffmpeg backend falls through to Vulkan video when VA-API is missing,
     // and on GPUs without Vulkan decode queues it then picks ffmpeg's hwaccel-only
     // av1 decoder and never falls back to dav1d, leaving the preview black. Stick
@@ -23,6 +24,7 @@ int main(int argc, char *argv[]) {
     if (!qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"))
         qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES",
                 QFileInfo::exists("/sys/module/nvidia") ? "cuda" : "vaapi,cuda");
+#endif
 
     // Exports run through the ffmpeg CLI, so Qt never encodes. Without this, Qt
     // probes every hardware encoder backend when it loads, which takes about two
