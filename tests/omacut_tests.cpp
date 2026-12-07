@@ -443,7 +443,9 @@ private slots:
     void themeAccentReadsOmarchyColors();
     void themeAccentForegroundKeepsContrast();
     void themeFollowsOmarchyInstalledLater();
+#ifndef Q_OS_WIN
     void themeFollowsASymlinkSwitch();
+#endif
     void themeFollowsHyprlandRounding();
     void translatorFallsBackToEnglish();
     void translatorFollowsTheLanguageFile();
@@ -468,6 +470,7 @@ private:
     // Probing finishes in the background now: wait until it has settled.
     void waitForProbe(Backend &backend);
     bool installBrokenFfmpeg(const QString &dirPath);
+    bool installSleepingTool(const QString &dirPath, const QString &name, int seconds);
 
     QTemporaryDir m_dir;
     QString m_videoPath;
@@ -522,9 +525,17 @@ QString BackendTests::formatName(const QString &path) const {
     return QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
 }
 
-// Drop an "ffmpeg" into dirPath that always fails to start (its shebang points
-// nowhere), for tests that prepend dirPath to PATH.
+// Drop an "ffmpeg" into dirPath that always fails to start (invalid PE on
+// Windows, broken shebang on POSIX), for tests that prepend dirPath to PATH.
 bool BackendTests::installBrokenFfmpeg(const QString &dirPath) {
+#ifdef Q_OS_WIN
+    QFile fake(QDir(dirPath).filePath(QStringLiteral("ffmpeg.exe")));
+    if (!fake.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    fake.write("not an executable\n");
+    fake.close();
+    return true;
+#else
     QFile fake(QDir(dirPath).filePath(QStringLiteral("ffmpeg")));
     if (!fake.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return false;
@@ -532,6 +543,30 @@ bool BackendTests::installBrokenFfmpeg(const QString &dirPath) {
     fake.close();
     return fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
                                | QFileDevice::ExeOwner);
+#endif
+}
+
+bool BackendTests::installSleepingTool(const QString &dirPath, const QString &name, int seconds) {
+#ifdef Q_OS_WIN
+    QFile fake(QDir(dirPath).filePath(name + QStringLiteral(".cmd")));
+    if (!fake.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    fake.write(QStringLiteral("@echo off\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n %1 127.0.0.1 >nul 2>&1\r\n")
+                   .arg(seconds + 1).toUtf8());
+    fake.close();
+    return true;
+#else
+    const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
+    if (sleepBin.isEmpty())
+        return false;
+    QFile fake(QDir(dirPath).filePath(name));
+    if (!fake.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    fake.write(QStringLiteral("#!/bin/sh\nexec \"%1\" %2\n").arg(sleepBin).arg(seconds).toUtf8());
+    fake.close();
+    return fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                               | QFileDevice::ExeOwner);
+#endif
 }
 
 void BackendTests::openDialogDelegatesToFilePicker() {
@@ -589,6 +624,8 @@ void BackendTests::addingAVideoInsertsItAfterThePlayheadsClip() {
     emit picker->openSelected(videoUrl());
     QTRY_COMPARE_WITH_TIMEOUT(backend.source(), videoUrl(), 10000);
     QCOMPARE(backend.timeline()->clips(), wholeVideo(1.0));
+    const int videosAfterOpen = videosSpy.count();
+    QVERIFY(videosAfterOpen >= 1);
 
     // After that, the add dialog's choice lands after the clip under the
     // playhead, and Ctrl+O's still starts over.
@@ -598,7 +635,8 @@ void BackendTests::addingAVideoInsertsItAfterThePlayheadsClip() {
     QTRY_COMPARE_WITH_TIMEOUT(backend.videoList().size(), 2, 10000);
     QCOMPARE(backend.timeline()->clips(), (edit::Clips{{0, 0.0, 1.0}, {1, 0.0, 2.0}}));
     QVERIFY(backend.timeline()->unexported());
-    QCOMPARE(videosSpy.count(), 2);
+    // Async keyframe and waveform probes also emit videosChanged as they finish.
+    QVERIFY(videosSpy.count() > videosAfterOpen);
 
     backend.openVideoDialog();
     emit picker->openSelected(QUrl::fromLocalFile(second));
@@ -735,19 +773,25 @@ void BackendTests::probeReadsStreamedWebmAndSkipsCoverArt() {
 void BackendTests::probeFallsBackPastNaDuration() {
     QTemporaryDir pathDir;
     QVERIFY(pathDir.isValid());
-    const QString fakeFfprobe = pathDir.filePath(QStringLiteral("ffprobe"));
-    QFile fake(fakeFfprobe);
-    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
     // Stream carries "N/A" duration, container carries the real duration.
-    fake.write("#!/bin/sh\n"
-               "printf '%s' '{\"streams\":[{\"index\":0,\"codec_type\":\"video\","
-               "\"width\":64,\"height\":48,\"duration\":\"N/A\"}],"
-               "\"format\":{\"start_time\":\"N/A\",\"duration\":\"2.5\"}}'\n");
+    const QByteArray payload = "{\"streams\":[{\"index\":0,\"codec_type\":\"video\","
+                               "\"width\":64,\"height\":48,\"duration\":\"N/A\"}],"
+                               "\"format\":{\"start_time\":\"N/A\",\"duration\":\"2.5\"}}";
+#ifdef Q_OS_WIN
+    QFile fake(pathDir.filePath(QStringLiteral("ffprobe.cmd")));
+    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    fake.write("@echo off\r\necho " + payload + "\r\n");
+    fake.close();
+#else
+    QFile fake(pathDir.filePath(QStringLiteral("ffprobe")));
+    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    fake.write("#!/bin/sh\nprintf '%s' '" + payload + "'\n");
     fake.close();
     QVERIFY(fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
                                 | QFileDevice::ExeOwner));
+#endif
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path())));
 
     const ffmpeg::VideoInfo info = ffmpeg::probe(m_videoPath);
     QVERIFY2(info.ok, qPrintable(info.error));
@@ -759,19 +803,11 @@ void BackendTests::probeRunsOffTheUiThread() {
     // A slow ffprobe (a streamed file with no header duration is the real
     // case) must not freeze the caller: load() accepts, busy() reports the
     // probe in flight, and the refusal arrives later as a signal.
-    const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
-    QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
     QTemporaryDir pathDir;
     QVERIFY(pathDir.isValid());
-    const QString fakeFfprobe = pathDir.filePath(QStringLiteral("ffprobe"));
-    QFile fake(fakeFfprobe);
-    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    fake.write(QStringLiteral("#!/bin/sh\nexec \"%1\" 2\n").arg(sleepBin).toUtf8());
-    fake.close();
-    QVERIFY(fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                | QFileDevice::ExeOwner));
+    QVERIFY(installSleepingTool(pathDir.path(), QStringLiteral("ffprobe"), 2));
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path())));
 
     ThumbProvider provider;
     Backend backend(&provider, new FakeFilePicker);
@@ -812,21 +848,12 @@ void BackendTests::thumbProviderServesAndCachesFrames() {
 }
 
 void BackendTests::thumbProviderStopsBlockedJobs() {
-    const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
-    QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
-
     QTemporaryDir pathDir;
     QVERIFY(pathDir.isValid());
-    const QString fakeFfmpeg = pathDir.filePath(QStringLiteral("ffmpeg"));
-    QFile fake(fakeFfmpeg);
-    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    fake.write(QStringLiteral("#!/bin/sh\nexec \"%1\" 30\n").arg(sleepBin).toUtf8());
-    fake.close();
-    QVERIFY(fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                | QFileDevice::ExeOwner));
+    QVERIFY(installSleepingTool(pathDir.path(), QStringLiteral("ffmpeg"), 10));
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path())));
 
     // Closing the app mustn't wait on a hung ffmpeg.
     auto provider = std::make_unique<ThumbProvider>();
@@ -843,21 +870,12 @@ void BackendTests::thumbProviderStopsBlockedJobs() {
 }
 
 void BackendTests::thumbProviderCancelsRunningJobs() {
-    const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
-    QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
-
     QTemporaryDir pathDir;
     QVERIFY(pathDir.isValid());
-    const QString fakeFfmpeg = pathDir.filePath(QStringLiteral("ffmpeg"));
-    QFile fake(fakeFfmpeg);
-    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    fake.write(QStringLiteral("#!/bin/sh\nexec \"%1\" 30\n").arg(sleepBin).toUtf8());
-    fake.close();
-    QVERIFY(fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                | QFileDevice::ExeOwner));
+    QVERIFY(installSleepingTool(pathDir.path(), QStringLiteral("ffmpeg"), 10));
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path())));
 
     // Cancelling a frame that scrolled off screen kills its ffmpeg instead
     // of leaving the worker busy until the extraction would have finished.
@@ -1720,14 +1738,18 @@ void BackendTests::exportStartFailureClearsBusy() {
     QVERIFY(installBrokenFfmpeg(pathDir.path()));
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()) + ':' + qgetenv("PATH"));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path()))
+                        + QDir::listSeparator().toLatin1() + qgetenv("PATH"));
 
+    QSignalSpy busySpy(&backend, &Backend::busyChanged);
     backend.exportClips(QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("failed.mp4"))),
                         wholeVideo(1.0));
 
-    QVERIFY(backend.busy());
+    // Windows reports CreateProcess failures synchronously inside start().
+    QVERIFY(backend.busy() || failedSpy.count() == 1);
     QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 5000);
     QVERIFY(!backend.busy());
+    QVERIFY(busySpy.count() >= 2);
     QVERIFY(backend.status().isEmpty());
     QVERIFY(!failedSpy.first().at(0).toString().isEmpty());
 }
@@ -1758,7 +1780,8 @@ void BackendTests::failedExportPreservesExistingFile() {
     QVERIFY(installBrokenFfmpeg(pathDir.path()));
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()) + ':' + qgetenv("PATH"));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path()))
+                        + QDir::listSeparator().toLatin1() + qgetenv("PATH"));
 
     backend.exportClips(QUrl::fromLocalFile(outPath), wholeVideo(1.0));
     QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 5000);
@@ -1771,18 +1794,9 @@ void BackendTests::failedExportPreservesExistingFile() {
 }
 
 void BackendTests::destroyingBackendMidExportStopsProcessCleanly() {
-    const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
-    QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
-
     QTemporaryDir pathDir;
     QVERIFY(pathDir.isValid());
-    const QString fakeFfmpeg = pathDir.filePath(QStringLiteral("ffmpeg"));
-    QFile fake(fakeFfmpeg);
-    QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    fake.write(QStringLiteral("#!/bin/sh\nexec \"%1\" 30\n").arg(sleepBin).toUtf8());
-    fake.close();
-    QVERIFY(fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                | QFileDevice::ExeOwner));
+    QVERIFY(installSleepingTool(pathDir.path(), QStringLiteral("ffmpeg"), 10));
 
     ThumbProvider provider;
     auto backend = std::make_unique<Backend>(&provider, new FakeFilePicker);
@@ -1790,7 +1804,7 @@ void BackendTests::destroyingBackendMidExportStopsProcessCleanly() {
     waitForProbe(*backend);
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()));
+    qputenv("PATH", QFile::encodeName(QDir::toNativeSeparators(pathDir.path())));
     QTest::failOnWarning(QRegularExpression(QStringLiteral("QProcess: Destroyed while process")));
 
     backend->exportClips(QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("aborted.mp4"))), wholeVideo(1.0));
@@ -3371,6 +3385,7 @@ void BackendTests::themeFollowsOmarchyInstalledLater() {
     QTRY_COMPARE(theme.accent(), QStringLiteral("#778899"));
 }
 
+#ifndef Q_OS_WIN
 void BackendTests::themeFollowsASymlinkSwitch() {
     // A theme switch that swaps current/theme as a symlink between two theme
     // directories, then an edit to the newly linked theme.
@@ -3394,13 +3409,19 @@ void BackendTests::themeFollowsASymlinkSwitch() {
     QVERIFY(writeFile(dir.filePath(QStringLiteral("themes/b/colors.toml")), "accent = \"#333333\"\n"));
     QTRY_COMPARE(theme.accent(), QStringLiteral("#333333"));
 }
+#endif
 
 void BackendTests::themeFollowsHyprlandRounding() {
     QTemporaryDir dir;
     const QString response = dir.filePath(QStringLiteral("response.json"));
+#ifdef Q_OS_WIN
+    const QString command = dir.filePath(QStringLiteral("hyprctl.cmd"));
+    QVERIFY(writeFile(command, "@echo off\r\ntype \"" + QDir::toNativeSeparators(response).toUtf8() + "\"\r\n"));
+#else
     const QString command = dir.filePath(QStringLiteral("hyprctl"));
     QVERIFY(writeFile(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n"));
     QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+#endif
     QVERIFY(writeFile(response, "{\"int\":0}"));
 
     Theme theme(dir.path(), nullptr, command);
